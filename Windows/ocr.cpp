@@ -34,14 +34,14 @@ const IID kBuffer = {0x320b7e22, 0x3cb0, 0x4cdf, {0x86, 0x63, 0x1d, 0x28, 0x91, 
 const IID kAsync = {0x00000036, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 
 template <class T> struct Ref { T *p = nullptr; ~Ref() { if (p) p->Release(); } T **operator&() { return &p; } T *operator->() { return p; } operator bool() const { return p; } };
-bool factory(const wchar_t *name, const IID &id, void **out) {
+template <class T> bool factory(const wchar_t *name, const IID &id, Ref<T> &out) {
   HSTRING s; if (FAILED(WindowsCreateString(name, UINT32(wcslen(name)), &s))) return false;
-  HRESULT h = RoGetActivationFactory(s, id, out); WindowsDeleteString(s); return SUCCEEDED(h) && *out;
+  void *p = nullptr; HRESULT h = RoGetActivationFactory(s, id, &p); WindowsDeleteString(s); out.p = static_cast<T *>(p); return SUCCEEDED(h) && p;
 }
 Engine *engine() {
   static Engine *e = [] {
     RoInitialize(RO_INIT_MULTITHREADED); Ref<EngineStatics> f; Engine *x = nullptr;
-    if (factory(L"Windows.Media.Ocr.OcrEngine", kEngine, (void **)&f)) f->TryCreateFromUserProfileLanguages(&x);
+    if (factory(L"Windows.Media.Ocr.OcrEngine", kEngine, f)) f->TryCreateFromUserProfileLanguages(&x);
     return x;
   }();
   return e;
@@ -52,10 +52,11 @@ bool canReadText() { return engine() != nullptr; }
 
 std::string readText(const uint8_t *bgra, int w, int h) {
   std::string out; Engine *e = engine(); if (!e || w < 40 || h < 40) return out;
-  Ref<BufferStatics> bufs; Ref<BitmapStatics> maps; Ref<IUnknown> buffer, bitmap; Ref<Operation> op; Ref<IAsyncInfo> info; Ref<Result> result; Ref<Vector> lines;
-  if (!factory(L"Windows.Security.Cryptography.CryptographicBuffer", kBuffer, (void **)&bufs) || !factory(L"Windows.Graphics.Imaging.SoftwareBitmap", kBitmap, (void **)&maps)) return out;
+  Ref<BufferStatics> bufs; Ref<BitmapStatics> maps; Ref<IUnknown> buffer, bitmap; Ref<Operation> op; Ref<IAsyncInfo> info; Ref<Result> result; Ref<Vector> lines; void *raw = nullptr;
+  if (!factory(L"Windows.Security.Cryptography.CryptographicBuffer", kBuffer, bufs) || !factory(L"Windows.Graphics.Imaging.SoftwareBitmap", kBitmap, maps)) return out;
   if (FAILED(bufs->CreateFromByteArray(UINT32(w) * h * 4, const_cast<BYTE *>(bgra), &buffer)) || FAILED(maps->CreateCopyFromBuffer(buffer.p, 87 /* bgra8 */, w, h, &bitmap))) return out;
-  if (FAILED(e->RecognizeAsync(bitmap.p, &op)) || FAILED(op->QueryInterface(kAsync, (void **)&info))) return out;
+  if (FAILED(e->RecognizeAsync(bitmap.p, &op)) || FAILED(op->QueryInterface(kAsync, &raw))) return out;
+  info.p = static_cast<IAsyncInfo *>(raw);
   AsyncStatus st = AsyncStatus(0);
   for (int i = 0; i < 400 && SUCCEEDED(info->get_Status(&st)) && int(st) == 0; i++) Sleep(10);
   if (int(st) != 1 || FAILED(op->GetResults(&result)) || FAILED(result->get_Lines(&lines))) return out;

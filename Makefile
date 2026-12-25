@@ -19,7 +19,7 @@ windows: build/puzzlesolvi.exe build/ocr_check.exe
 build/puzzlesolvi.exe: $(WOBJ) build/win/app.res
 	$(WINCXX) -static -s -mwindows $^ -o $@ -lgdiplus -lgdi32 -lole32 -luuid -lshell32 -lruntimeobject
 build/ocr_check.exe: Windows/test/ocr_check.cpp Windows/ocr.cpp
-	$(WINCXX) -g -O1 -w -static $^ -o $@ -lgdiplus -lgdi32 -lole32 -lruntimeobject
+	$(WINCXX) -g -O2 -w -static $^ -o $@ -lgdiplus -lgdi32 -lole32 -lruntimeobject
 build/win/app.res: Windows/app.rc $(wildcard Windows/*.manifest)
 	@mkdir -p $(@D)
 	$(WINDRES) $< -O coff -o $@
