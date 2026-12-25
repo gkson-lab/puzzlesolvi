@@ -1,0 +1,259 @@
+#include "vision.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace vision {
+extern const unsigned char kSeed[];
+extern const unsigned int kSeedLen;
+
+namespace {
+struct RGB { float r, g, b; };
+float lum(const RGB &c) { return .299f * c.r + .587f * c.g + .114f * c.b; }
+float dist(const RGB &a, const RGB &b) {
+  float x = a.r - b.r, y = a.g - b.g, z = a.b - b.b;
+  return std::sqrt(x * x + y * y + z * z);
+}
+RGB at(const Image &im, float x, float y) {
+  int xi = std::clamp(int(x), 0, im.w - 1), yi = std::clamp(int(y), 0, im.h - 1);
+  const uint8_t *p = im.px + yi * im.stride + xi * 4;
+  return {float(p[0]), float(p[1]), float(p[2])};
+}
+float median(std::vector<float> &v) {
+  std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+  return v[v.size() / 2];
+}
+
+// share of near-corner samples that fit a two-tone checkerboard
+float score(const Image &im, float x, float y, float size, float inset, bool quick) {
+  float s = size / 8;
+  std::vector<float> v[2];
+  v[0].reserve(128); v[1].reserve(128);
+  for (int r = 0; r < 8; r++)
+    for (int c = 0; c < 8; c++) {
+      auto add = [&](float fx, float fy) { v[(r + c) & 1].push_back(lum(at(im, x + (c + fx) * s, y + (r + fy) * s))); };
+      add(1 - inset, inset);
+      add(inset, 1 - inset);
+      if (!quick) { add(inset, inset); add(1 - inset, 1 - inset); }
+    }
+  std::vector<float> a = v[0], b = v[1];
+  float ma = median(a), mb = median(b), d = ma - mb;   // a8 / h1 corners are always light
+  if (d < 14) return 0;
+  float tol = std::max(8.f, d * .3f);
+  int ok = 0;
+  for (float q : v[0]) ok += std::fabs(q - ma) < tol;
+  for (float q : v[1]) ok += std::fabs(q - mb) < tol;
+  return float(ok) / float(v[0].size() + v[1].size());
+}
+float fine(const Image &im, float x, float y, float size) {
+  return score(im, x, y, size, .04f, false) + score(im, x, y, size, .1f, false);
+}
+
+// corner cells hold printed coordinates, so they never count
+bool corner(int r, int c) {
+  int a = std::min(r, N - 1 - r), b = std::min(c, N - 1 - c);
+  return a < 5 && b < 4;
+}
+
+Feature feature(const Image &im, const Board &b, int row, int col, RGB &bg) {
+  float s = b.size / 8, x0 = b.x + col * s, y0 = b.y + row * s;
+  // own background: the most agreed-on of the edge samples, so highlights don't matter
+  RGB e[8]; int n = 0;
+  for (float q : {.05f, .95f})
+    for (float p : {.05f, .95f}) { e[n++] = at(im, x0 + p * s, y0 + q * s); }
+  for (float q : {.3f, .7f}) { e[n++] = at(im, x0 + .04f * s, y0 + q * s); e[n++] = at(im, x0 + .96f * s, y0 + q * s); }
+  float best = 1e9;
+  for (int i = 0; i < 8; i++) {
+    float t = 0;
+    for (int j = 0; j < 8; j++) t += std::min(60.f, dist(e[i], e[j]));
+    if (t < best) { best = t; bg = e[i]; }
+  }
+  Feature f; float fill = 0; int cells = 0;
+  float mm[N * N], ll[N * N]; bool outside = false;
+  for (int r = 0; r < N; r++)
+    for (int c = 0; c < N; c++) {
+      float m = 0, l = 0; int k = 0;
+      for (float dy : {.17f, .5f, .83f})
+        for (float dx : {.17f, .5f, .83f}) {
+          RGB p = at(im, x0 + s * (.05f + .9f * (c + dx) / N), y0 + s * (.05f + .9f * (r + dy) / N));
+          m += std::clamp((dist(p, bg) - 14) / 26, 0.f, 1.f); l += lum(p); k++;
+        }
+      m /= k; l /= k;
+      if (corner(r, c)) m = 0; else { fill += m; cells++; }
+      mm[r * N + c] = m; ll[r * N + c] = l;
+      if (m > .35f && std::max(std::abs(2 * r - N + 1), std::abs(2 * c - N + 1)) > N * .5f) outside = true;
+    }
+  // thin outlines land differently at every board size, so compare soft shapes
+  for (int r = 0; r < N; r++)
+    for (int c = 0; c < N; c++) {
+      float m = 0, l = 0, w = 0;
+      for (int y = std::max(0, r - 1); y <= std::min(N - 1, r + 1); y++)
+        for (int x = std::max(0, c - 1); x <= std::min(N - 1, c + 1); x++) { float k = (y == r ? 2 : 1) * (x == c ? 2 : 1), q = mm[y * N + x]; m += k * q; l += k * q * ll[y * N + x]; w += k; }
+      f.mask[r * N + c] = uint8_t(m / w * 255); f.lum[r * N + c] = m > 0 ? uint8_t(l / m) : 0;
+    }
+  f.fill = outside ? fill / cells : 0;     // a legal-move dot never leaves the middle
+  return f;
+}
+
+float compare(const Feature &a, const Feature &b) {
+  float best = 9;
+  for (int dy = -1; dy <= 1; dy++)
+    for (int dx = -1; dx <= 1; dx++) {
+      float num = 0, den = 1;
+      for (int r = 1; r < N - 1; r++)
+        for (int c = 1; c < N - 1; c++) {
+          int i = r * N + c, j = (r + dy) * N + c + dx;
+          float p = a.mask[i] / 255.f, q = b.mask[j] / 255.f;
+          num += std::fabs(p - q) + std::min(p, q) * std::min(1.f, std::fabs(float(a.lum[i]) - b.lum[j]) / 110.f);
+          den += std::max(p, q);
+        }
+      best = std::min(best, num / den);
+    }
+  return best;
+}
+float inkLum(const Feature &f) {
+  float a = 0, b = 1e-3f;
+  for (int i = 0; i < N * N; i++) { a += f.mask[i] * float(f.lum[i]); b += f.mask[i]; }
+  return a / b;
+}
+const char *kBack = "rnbqkbnr";
+}  // namespace
+
+Board findBoard(const Image &im, const Board &hint) {
+  if (hint.ok && fine(im, hint.x, hint.y, hint.size) > 1.6f) return hint;
+  Board best; float top = .74f;
+  float W = float(im.w);
+  auto scan = [&](float x, float S) {
+    for (float y = 0; y + S <= im.h; y += 3) {
+      float q = score(im, x, y, S, .09f, true);
+      if (q > top) { top = q; best = {x, y, S, true}; }
+    }
+  };
+  for (float S = W; S >= W * .55f; S -= 5) {
+    scan((W - S) / 2, S);
+    if (W - S > 8) { scan(0, S); scan(W - S, S); }
+  }
+  if (!best.ok) return best;
+  float f = fine(im, best.x, best.y, best.size);
+  for (float step : {3.f, 1.5f, .75f, .5f})
+    for (int pass = 0; pass < 4; pass++) {
+      Board from = best; bool moved = false;
+      for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int ds = -1; ds <= 1; ds++) {
+        Board t = {from.x + dx * step, from.y + dy * step, from.size + ds * step, true};
+        if (t.x < -1 || t.y < 0 || t.x + t.size > W + 1 || t.y + t.size > im.h) continue;
+        float q = fine(im, t.x, t.y, t.size);
+        if (q > f + 1e-4f) { f = q; best = t; moved = true; }
+      }
+      if (!moved) break;
+    }
+  // sit in the middle of the plateau
+  auto slack = [&](float dx, float dy) { float k = 0; while (k < 8 && fine(im, best.x + dx * (k + .5f), best.y + dy * (k + .5f), best.size) >= f - .02f) k += .5f; return k; };
+  best.x += (slack(1, 0) - slack(-1, 0)) / 2;
+  best.y += (slack(0, 1) - slack(0, -1)) / 2;
+  best.ok = f > 1.55f;
+  return best;
+}
+
+Reading Reader::read(const Image &im) {
+  Reading out;
+  out.cells.fill('.'); out.lit.fill(false);
+  out.board = last_ = findBoard(im, last_);
+  if (!last_.ok) return out;
+
+  std::array<Feature, 64> f; std::array<RGB, 64> bg; std::array<bool, 64> full{};
+  for (int i = 0; i < 64; i++) {
+    f[i] = feature(im, last_, i / 8, i % 8, bg[i]);
+    full[i] = f[i].fill > .1f;
+    out.pieces += full[i];
+  }
+  // a square whose background is off its tone is a highlight
+  for (int tone = 0; tone < 2; tone++) {
+    std::vector<float> r, g, b;
+    for (int i = 0; i < 64; i++) if (((i / 8 + i % 8) & 1) == tone) { r.push_back(bg[i].r); g.push_back(bg[i].g); b.push_back(bg[i].b); }
+    RGB m{median(r), median(g), median(b)};
+    for (int i = 0; i < 64; i++) if (((i / 8 + i % 8) & 1) == tone) out.lit[i] = dist(bg[i], m) > 26;
+  }
+
+  // the opening position is recognisable without knowing any piece, and names all of them
+  bool shape = true;
+  for (int i = 0; i < 64; i++) shape &= full[i] == (i / 8 < 2 || i / 8 > 5);
+  if (shape) {
+    float up = 0, down = 0;
+    for (int i = 0; i < 16; i++) { up += inkLum(f[i]) / 16; down += inkLum(f[48 + i]) / 16; }
+    bool same = std::fabs(up - down) > 25;
+    for (int c = 1; c < 8 && same; c++) same = compare(f[8 + c], f[8]) < .38f || compare(f[8 + c], f[9]) < .38f;
+    for (int row : {0, 56}) for (int c = 0; c < 3 && same; c++) same = compare(f[row + c], f[row + 7 - c]) < .45f;
+    if (same) {
+      out.start = true; out.startWhiteBottom = down > up;
+      PieceSet set;
+      for (int i = 0; i < 64; i++) if (full[i]) {
+        int r = i / 8, c = i % 8;
+        char p = (r == 1 || r == 6) ? 'p' : kBack[out.startWhiteBottom ? c : 7 - c];
+        if ((r > 3) == out.startWhiteBottom) p = char(p - 32);
+        out.cells[i] = p; set.push_back({p, f[i]});
+      }
+      float nearest = 9;
+      for (auto &s : sets_) {
+        float t = 0;
+        for (size_t k = 0; k < set.size(); k++) {
+          float d = 9;
+          for (auto &q : s) if (q.piece == set[k].piece) d = std::min(d, compare(set[k].f, q.f));
+          t += d / set.size();
+        }
+        nearest = std::min(nearest, t);
+      }
+      if (nearest > .1f) {
+        if (sets_.size() >= builtin_ + 8) sets_.erase(sets_.begin() + builtin_);
+        sets_.push_back(set); out.learned = true; save();
+      }
+      return out;
+    }
+  }
+
+  float bestTotal = 1e9;
+  for (auto &s : sets_) {
+    float total = 0; int unknown = 0; std::array<char, 64> cells; cells.fill('.');
+    for (int i = 0; i < 64; i++) if (full[i]) {
+      float d = 9; char p = '?';
+      for (auto &q : s) { float t = compare(f[i], q.f); if (t < d) { d = t; p = q.piece; } }
+      if (d > .42f) { p = '?'; unknown++; }
+      cells[i] = p; total += std::min(d, 1.f);
+    }
+    if (total < bestTotal) { bestTotal = total; out.cells = cells; out.unknown = unknown; }
+  }
+  return out;
+}
+
+static std::vector<PieceSet> parse(const unsigned char *d, size_t n) {
+  const size_t rec = 1 + 2 * N * N; std::vector<PieceSet> v;
+  for (size_t o = 0; o + 32 * rec <= n; o += 32 * rec) {
+    PieceSet s(32);
+    for (int k = 0; k < 32; k++) {
+      const unsigned char *p = d + o + k * rec;
+      s[k].piece = char(p[0]);
+      memcpy(s[k].f.mask.data(), p + 1, N * N); memcpy(s[k].f.lum.data(), p + 1 + N * N, N * N);
+    }
+    v.push_back(s);
+  }
+  return v;
+}
+void Reader::load(const std::string &path) {
+  path_ = path; sets_ = parse(kSeed, kSeedLen); builtin_ = sets_.size();
+  if (FILE *fp = fopen(path.c_str(), "rb")) {
+    std::vector<unsigned char> d; unsigned char buf[4096]; size_t n;
+    while ((n = fread(buf, 1, sizeof buf, fp)) > 0) d.insert(d.end(), buf, buf + n);
+    fclose(fp);
+    for (auto &s : parse(d.data(), d.size())) sets_.push_back(s);
+  }
+}
+void Reader::save() const {
+  if (path_.empty()) return;
+  FILE *fp = fopen(path_.c_str(), "wb"); if (!fp) return;
+  for (size_t i = builtin_; i < sets_.size(); i++) for (auto &s : sets_[i]) {
+    fputc(s.piece, fp); fwrite(s.f.mask.data(), 1, N * N, fp); fwrite(s.f.lum.data(), 1, N * N, fp);
+  }
+  fclose(fp);
+}
+void Reader::forget() { sets_.resize(builtin_); save(); }
+}
