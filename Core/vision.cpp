@@ -232,6 +232,22 @@ Board findBoard(const Image &im, const Board &hint, bool anywhere) {
   return best;
 }
 
+// the printed rank numbers: a 1 has far less ink than an 8, wherever the site puts them
+static int numbers(const Image &im, const Board &b, const std::array<RGB, 64> &bg) {
+  float s = b.size / 8;
+  for (float x0 : {.015f, 7.8f}) {
+    float ink[8];
+    for (int r = 0; r < 8; r++) {
+      RGB here = bg[r * 8 + (x0 > 1 ? 7 : 0)], other = bg[r * 8 + (x0 > 1 ? 6 : 1)]; float span = std::max(20.f, std::fabs(lum(here) - lum(other))); ink[r] = 0;
+      for (int i = 0; i < 24; i++) for (int j = 0; j < 20; j++) ink[r] += std::min(1.f, std::fabs(lum(at(im, b.x + (x0 + .185f * (j + .5f) / 20) * s, b.y + (r + .015f + .235f * (i + .5f) / 24) * s)) - lum(here)) / span) / 480;
+    }
+    float least = 9; int k = 0; for (int r = 0; r < 8; r++) if (ink[r] < least) { least = ink[r]; k = r; }
+    if (least < .03f || (k != 0 && k != 7)) continue;
+    if (ink[7 - k] > least * 1.3f && ink[7 - k] < .7f) return k == 7;
+  }
+  return -1;
+}
+
 // pieces of a set nobody has shown it: names them by outline, helped by what a chess position must look like
 static bool guess(const std::array<Feature, 64> &f, const std::array<bool, 64> &full, const std::vector<PieceSet> &sets, std::array<char, 64> &cells) {
   static const char types[] = "kqrbnp";
@@ -291,6 +307,8 @@ Reading Reader::read(const Image &im) {
     for (int i = 0; i < 64; i++) if (((i / 8 + i % 8) & 1) == tone) out.lit[i] = dist(bg[i], m) > 26;
   }
 
+  out.whiteBottom = numbers(im, last_, bg);
+
   // the opening position is recognisable without knowing any piece, and names all of them
   bool shape = true;
   for (int i = 0; i < 64; i++) shape &= full[i] == (i / 8 < 2 || i / 8 > 5);
@@ -342,7 +360,11 @@ Reading Reader::read(const Image &im) {
   if (out.unknown || bestTotal > .15f * out.pieces) for (size_t k = 0; k < sets_.size(); k++) if (k != used_) match(k);
   used_ = best;
   std::array<char, 64> cells; cells.fill('.');
-  if ((out.unknown || bestTotal > .26f * out.pieces) && guess(f, full, sets_, cells)) { out.cells = cells; out.unknown = 0; out.guessed = true; }
+  if (cold && out.unknown && guess(f, full, sets_, cells)) {
+    if (bestTotal > .29f * out.pieces && out.unknown * 4 > out.pieces) { out.cells = cells; out.guessed = true; }
+    else for (int i = 0; i < 64; i++) if (out.cells[i] == '?') out.cells[i] = cells[i];
+    out.unknown = 0;
+  }
   return out;
 }
 

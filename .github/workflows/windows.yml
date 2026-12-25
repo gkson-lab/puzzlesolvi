@@ -21,6 +21,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: exe }
+      - name: get stockfish 19
+        shell: bash
+        run: |
+          gh release view sf_19 -R official-stockfish/Stockfish --json assets --jq '.assets[].name'
+          gh release download sf_19 -R official-stockfish/Stockfish -p 'stockfish-windows-x86-64*.zip' -D sf
+          unzip -q "$(ls sf/*universal*.zip sf/*avx2*.zip sf/*.zip 2>/dev/null | head -1)" -d sf/x
+          cp "$(find sf/x -name '*.exe' | head -1)" stockfish.exe; cp "$(find sf/x -iname 'copying*' | head -1)" "stockfish licence.txt"; ls -la stockfish.exe
       - name: read a coach bubble
         run: |
           .\ocr_check.exe | Tee-Object read.txt
@@ -28,7 +35,7 @@ jobs:
       - run: .\Windows\test\run.ps1
       - name: the zip works as a person would use it
         run: |
-          New-Item -ItemType Directory puzzlesolvi | Out-Null; Copy-Item puzzlesolvi.exe, Windows\start.bat, "Windows\read me.txt" puzzlesolvi
+          New-Item -ItemType Directory puzzlesolvi | Out-Null; Copy-Item puzzlesolvi.exe, stockfish.exe, "stockfish licence.txt", Windows\start.bat, "Windows\read me.txt" puzzlesolvi
           Compress-Archive puzzlesolvi puzzlesolvi-windows.zip; Expand-Archive puzzlesolvi-windows.zip tried
           cmd /c tried\puzzlesolvi\start.bat; $a = $LASTEXITCODE; cmd /c tried\puzzlesolvi\start.bat; $b = $LASTEXITCODE
           $n = @(Get-Process puzzlesolvi -ErrorAction SilentlyContinue).Count; Stop-Process -Name puzzlesolvi -ErrorAction SilentlyContinue

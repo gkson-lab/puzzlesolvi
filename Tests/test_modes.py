@@ -6,8 +6,8 @@ here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp()
 P = {'opera': ('4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w', 'w'), 'open': ('r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b', 'b'),
      'mid': ('r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w', 'w'), 'back': ('6k1/5ppp/8/8/8/1r6/5PPP/6K1 b', 'b'),
      'trap': ('r1bqkb1r/pppn1ppp/4pn2/3P2B1/3P4/2N5/PP2PPPP/R2QKBNR b', 'b'),
-     # kings and rooks only, white on top: nothing on the board says which way round it is
-     'odd': ('8/8/8/8/8/k7/7r/K7 b', 'w')}
+     # kings and a rook only: just the printed numbers and the text say which way round it is
+     'odd': ('8/8/8/8/8/k7/7r/K7 b', 'b')}
 jobs = [dict(fen=f, bottom=b, theme='brown', out=f'{tmp}/{n}.png') for n, (f, b) in P.items()]
 subprocess.run(['node', f'{here}/render.cjs'], input=json.dumps(jobs).encode(), check=True)
 for n in P: open(f'{tmp}/{n}.raw', 'wb').write(Image.open(f'{tmp}/{n}.png').convert('RGBA').resize((590, 1283), Image.BILINEAR).tobytes())

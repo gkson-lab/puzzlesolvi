@@ -1,6 +1,7 @@
 // tracks the game from what the reader sees, asks stockfish, and grades moves.
 #include "include/puzzlesolvi.h"
 #include "vision.h"
+#include "external.h"
 #include "stockfish/bitboard.h"
 #include "stockfish/endgame.h"
 #include "stockfish/movegen.h"
@@ -12,8 +13,10 @@
 #include <cmath>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <map>
+#include <random>
 #include <regex>
 #include <sstream>
 
@@ -28,10 +31,12 @@ struct Played { std::string from, uci, san; int capSq = -1; };
 vision::Reader reader;
 bool ready = false, whiteBottom = true, tracked = false;
 std::string fen, pending;          // current position, and a placement seen once
-int pendingCount = 0;
+int pendingCount = 0; bool numbered = false;            // numbered: the board prints which way round it is
+std::string odd; std::chrono::steady_clock::time_point oddSince;     // a placement no move explains, and since when
 Played last;
 std::map<std::string, Analysis> cache;
-std::string want; bool puzzle = false;
+std::string want; bool puzzle = false, bullet = false; int elo = 0;          // elo 0: full strength
+std::map<std::string, std::string> weak;                                 // what it settled on per position, so the advice doesn't flicker
 struct Goal { char side = 0; int mate = 0; bool sacrifice = false; char piece = 0; std::string name, quote; } goal;
 
 double winChance(int cp) { return 100 / (1 + std::exp(-0.00368 * cp)); }
@@ -142,6 +147,48 @@ Line toLine(const Search::RootMove &r) {
   return l;
 }
 
+// the strong engine if it's there, else the one in here
+RootLines think(const std::string &f, int ms, int depth, int count, int &reached, Move only = MOVE_NONE) {
+  external::Result r;
+  if (external::search(f, ms, depth, count, only ? UCI::move(only, false) : "", 0, r)) {
+    RootLines rm; reached = r.depth;
+    for (auto &l : r.lines) {
+      Pos q(f); std::vector<Move> pv; for (std::string u : l.pv) { Move m = UCI::to_move(q.p, u); if (!m) break; pv.push_back(m); q.push(m); }
+      if (pv.empty()) continue;
+      bool twice = false; for (auto &o : rm) twice |= o.pv[0] == pv[0]; if (twice) continue;
+      Search::RootMove m(pv[0]); m.pv = pv;
+      m.score = l.mate > 0 ? VALUE_MATE - 2 * l.mate + 1 : l.mate < 0 ? -VALUE_MATE - 2 * l.mate : Value(std::max(-14000, std::min(14000, l.cp)) * int(PawnValueEg) / 100);
+      rm.push_back(m);
+    }
+    if (!rm.empty()) return rm;
+  }
+  auto rm = search(f, ms, depth, count, only); reached = Threads.main()->completedDepth; return rm;
+}
+
+const int SLIP_TOP = 1350;
+double slipOverride = -1;
+double slips(int rating) {
+  if (slipOverride >= 0) return slipOverride;
+  static const double t[][2] = {{1350, 0}, {1182, .1}, {1003, .2}, {734, .35}, {571, .5}, {323, .7}, {171, .85}, {44, 1}};     // measured, 80 games a step
+  for (int i = 1; i < 8; i++) if (rating >= t[i][0]) return t[i][1] + (rating - t[i][0]) / (t[i - 1][0] - t[i][0]) * (t[i - 1][1] - t[i][1]);
+  return 1;
+}
+std::mt19937 dice{std::random_device{}()};
+// what a player of this strength might play. stockfish can hold itself back to 1320. below that, a share of the moves
+// are picked on a one-move look with plenty of noise. Tests/tune_elo.cpp measured how much noise makes which rating
+Move human(const std::string &f, int rating, int ms) {
+  if (rating >= 1320 && external::running()) {
+    external::Result r; if (external::search(f, std::max(50, ms), 0, 1, "", std::min(3190, rating), r) && !r.best.empty()) { Pos q(f); if (Move m = UCI::to_move(q.p, r.best)) return m; }
+  }
+  double slip = rating >= SLIP_TOP ? 0 : slips(rating);
+  if (std::uniform_real_distribution<>(0, 1)(dice) < slip) {
+    auto all = search(f, 0, 1, 250); double top = toLine(all[0]).cp; std::vector<double> w; for (auto &r : all) w.push_back(std::exp(-std::min(2000., top - toLine(r).cp) / 400));
+    return all[std::discrete_distribution<size_t>(w.begin(), w.end())(dice)].pv[0];
+  }
+  Options["UCI_LimitStrength"] = std::string("true"); Options["UCI_Elo"] = std::to_string(std::max(1350, std::min(2850, rating)));
+  auto r = search(f, rating > 1400 ? std::max(50, ms) : 0, rating > 1400 ? 0 : 3, 1); Options["UCI_LimitStrength"] = std::string("false"); return r[0].pv[0];
+}
+
 // a trap: a reply that looks good, because it takes something that seems free or tops a quick glance, but loses the thread
 bool tricky(const std::string &f, Move m) {
   Pos q(f); q.push(m); if (MoveList<LEGAL>(q.p).size() < 2) return false;
@@ -241,26 +288,44 @@ bool guessWhiteBottom(const std::array<char, 64> &c) {
 }
 int capSquare(const std::string &f, Move m) { Pos q(f); return q.p.capture(m) ? int(to_sq(m)) : -1; }
 
+// want may hold '?' where something covers a piece
+bool fits(const std::string &want, const std::string &f) {
+  std::string a = expand(want), b = expand(field(f, 0));
+  for (size_t i = 0; i < 64; i++) if (a[i] != b[i] && (a[i] != '?' || b[i] == '.')) return false;
+  return true;
+}
 // the new placement may be one or two moves on from the last one
-bool follow(const std::string &want) {
-  if (fen.empty()) return false;
-  Pos q(fen); std::vector<Move> one;
+bool follow(const std::string &from, const std::string &want, bool two = true) {
+  if (from.empty()) return false;
+  Pos q(from); std::vector<Move> one; int hits = 0; Played l; std::string to;
   for (const auto &e : MoveList<LEGAL>(q.p)) one.push_back(e);
   for (Move m : one) {
     q.push(m);
-    if (field(q.p.fen(), 0) == want) { last = {fen, UCI::move(m, false), san(fen, m), capSquare(fen, m)}; fen = q.p.fen(); return true; }
+    if (fits(want, q.p.fen()) && !hits++) { l = {from, UCI::move(m, false), san(from, m), capSquare(from, m)}; to = q.p.fen(); }
     q.p.undo_move(m); q.st.pop_back();
   }
-  for (Move m : one) {
+  if (!hits && two) for (Move m : one) {
     q.push(m); std::string mid = q.p.fen();
     for (const auto &e : MoveList<LEGAL>(q.p)) {
-      Move n = e; q.push(n); bool hit = field(q.p.fen(), 0) == want; std::string to = hit ? q.p.fen() : "";
+      Move n = e; q.push(n);
+      if (fits(want, q.p.fen()) && !hits++) { l = {mid, UCI::move(n, false), san(mid, n), capSquare(mid, n)}; to = q.p.fen(); }
       q.p.undo_move(n); q.st.pop_back();
-      if (hit) { last = {mid, UCI::move(n, false), san(mid, n), capSquare(mid, n)}; fen = to; return true; }
     }
     q.p.undo_move(m); q.st.pop_back();
+    if (hits && want.find('?') == std::string::npos) break;
   }
-  return false;
+  if (!hits || (hits > 1 && want.find('?') != std::string::npos)) return false;
+  last = l; fen = to; return true;
+}
+// how long to keep believing the last position when no move explains what's on screen. 0: it really is another position
+double patience(const std::string &want, const vision::Reading &r) {
+  std::string a = expand(want), b = expand(field(fen, 0)); int gone = 0, added = 0, odd = 0;
+  for (int i = 0; i < 64; i++) if (a[i] != b[i]) { if (a[i] == '.') gone++; else if (a[i] == '?') odd++; else added++; }
+  if (!added && !odd) return gone == 1 ? 60 : 15;        // a piece in the hand, or a popup over part of the board
+  if (odd > 2 || (odd && added)) return 15;
+  if (gone + added + odd > 3) return 0;
+  int lit = 0, empty = 0; for (int i = 0; i < 64; i++) if (r.lit[i]) { lit++; empty += r.cells[i] == '.'; }
+  return lit == 2 && empty == 1 && !odd && gone < 2 ? .5 : 4;   // hovering over a square it can't go to, unless the highlight says it was played
 }
 
 void fresh(const std::string &want, const vision::Reading &r) {
@@ -306,18 +371,43 @@ void ps_init(const char *path) {
 void ps_set_desktop(int on) { reader.anywhere = on; }
 
 char *ps_frame(const uint8_t *px, int w, int h, int stride) {
-  vision::Reading r = reader.read({px, w, h, stride});
+  reader.cold = fen.empty(); vision::Reading r = reader.read({px, w, h, stride});
   if (!r.board.ok || r.pieces < 2) { pending.clear(); return strdup(state("noboard", &r).c_str()); }
-  if (r.unknown) { pending.clear(); return strdup(state(r.unknown > 2 ? "unknown" : "moving", &r).c_str()); }
+  bool tracking = !fen.empty() && !r.start && !r.guessed;
+  if (r.unknown && !tracking) { pending.clear(); return strdup(state(r.unknown > 2 ? "unknown" : "moving", &r).c_str()); }
   std::string seen(r.cells.begin(), r.cells.end());
   if (seen != pending) { pending = seen; pendingCount = 1; }
   else pendingCount++;
-  if (pendingCount < 2 && !r.learned) return strdup(state("moving", &r).c_str());
+  numbered = r.whiteBottom >= 0;
+  if (tracking && numbered && bool(r.whiteBottom) != whiteBottom && pendingCount > 2 && !r.unknown) { tracking = false; fen.clear(); }     // turned round
   std::string want = place(r.cells, whiteBottom);
-  if (!fen.empty() && field(fen, 0) == want) return strdup(state("same", &r).c_str());
-  if (!r.start && follow(want)) return strdup(state("new", &r).c_str());
-  // a puzzle puts the solver at the bottom, and says which side that is
-  whiteBottom = r.start ? r.startWhiteBottom : puzzle && goal.side ? goal.side == 'w' : guessWhiteBottom(r.cells);
+  if (!fen.empty() && fits(want, fen)) { odd.clear(); return strdup(state("same", &r).c_str()); }
+  if (pendingCount < 2 && !r.learned) return strdup(state("moving", &r).c_str());
+  if (tracking) {
+    std::string back = last.from, swapped = field(fen, 0) + (field(fen, 1) == "w" ? " b " : " w ") + rights(field(fen, 0)) + " - 0 1";
+    if (!back.empty() && fits(want, back)) { fen = back; last = {}; odd.clear(); return strdup(state("new", &r).c_str()); }     // put back where it came from
+    std::string was = fen; Played before = last;
+    if (follow(fen, want, false) || follow(back, want, false) || (last.from.empty() && legalFen(swapped) && follow(swapped, want, false)) || follow(fen, want)) {
+      // sites light up a move once it's played. until then the piece is only being held over the square
+      int sq = (last.uci[2] - 'a') + 8 * ('8' - last.uci[3]); if (!whiteBottom) sq = 63 - sq;
+      bool any = false; for (bool l : r.lit) any |= l;
+      auto t = std::chrono::steady_clock::now(); if (odd != want) { odd = want; oddSince = t; }
+      if (any && !r.lit[sq] && std::chrono::duration<double>(t - oddSince).count() < 1.5) { fen = was; last = before; return strdup(state("held", &r).c_str()); }
+      odd.clear(); return strdup(state("new", &r).c_str()); }
+    double wait = patience(want, r); auto t = std::chrono::steady_clock::now();
+    if (odd != want) { oddSince = t; odd = want; }
+    if (std::chrono::duration<double>(t - oddSince).count() < wait || (r.unknown && wait > 0)) return strdup(state("held", &r).c_str());
+    if (r.unknown) return strdup(state("moving", &r).c_str());
+  }
+  odd.clear();
+  // a puzzle puts the solver at the bottom, and says which side that is. halfway through a game the board doesn't turn round
+  if (r.start) whiteBottom = r.startWhiteBottom;
+  else if (numbered) whiteBottom = r.whiteBottom;
+  else if (puzzle && goal.side) whiteBottom = goal.side == 'w';
+  else {
+    int apart = 0; std::string a = expand(want), b = fen.empty() ? "" : expand(field(fen, 0)); if (!b.empty()) for (int i = 0; i < 64; i++) apart += a[i] != b[i];
+    if (b.empty() || apart > 12) whiteBottom = guessWhiteBottom(r.cells);
+  }
   want = place(r.cells, whiteBottom);
   if (!fen.empty() && field(fen, 0) == want) return strdup(state("same", &r).c_str());
   if (r.start) cache.clear();
@@ -335,22 +425,33 @@ char *ps_analyze(int ms) {
   if (legal) {
     // anything but the best move means every legal move needs a grade
     bool all = !puzzle && !want.empty() && want != "best";
-    int count = puzzle ? 3 : all ? 250 : 6;
-    auto rm = search(fen, legal == 1 ? 50 : all ? ms * 3 / 2 : ms, 0, count);
+    int count = puzzle ? 3 : all ? 250 : bullet ? 2 : 6, reached = 0;
+    bool mine = (field(fen, 1) == "w") == whiteBottom;
+    if (!mine) ms = std::min(ms, bullet ? 40 : 400);          // the bot may answer any moment
+    auto rm = think(fen, legal == 1 ? 50 : all ? ms * 3 / 2 : ms, 0, count, reached);
     if (puzzle && goal.mate && legal > 1) {     // it says there is a mate in n, so look harder until it's there
       int m = toLine(rm[0]).mate;
-      if (m < 1 || m > goal.mate) { auto again = search(fen, ms * 3, 0, 1); int k = toLine(again[0]).mate; if (k > 0 && (m < 1 || k < m)) rm = again; }
+      if (m < 1 || m > goal.mate) { auto again = think(fen, ms * 3, 0, 1, reached); int k = toLine(again[0]).mate; if (k > 0 && (m < 1 || k < m)) rm = again; }
     }
-    a.depth = Threads.main()->completedDepth;
+    a.depth = reached;
     std::vector<Move> moves;
     for (auto &r : rm) { Line l = toLine(r); if (l.uci.empty()) continue; l.san = san(fen, r.pv[0]); a.lines.push_back(l); moves.push_back(r.pv[0]); }
     int budget = 8;
     for (size_t i = 0; i < a.lines.size(); i++) {
       std::string g = grade(fen, moves[i], a.lines[i].win, a, legal, last.capSq);
-      if (!want.empty() && g != "forced" && g != "brilliant" && g != "great" && a.lines[0].win - a.lines[i].win <= 5 && budget-- > 0 && tricky(fen, moves[i])) g = "tricky";
+      if (!want.empty() && !bullet && g != "forced" && g != "brilliant" && g != "great" && a.lines[0].win - a.lines[i].win <= 5 && budget-- > 0 && tricky(fen, moves[i])) g = "tricky";
       a.lines[i].grade = g;
     }
     if (puzzle) pick = solution(a, moves); else pick = choose(a, exact);
+    if (elo && !puzzle && !all && mine && legal > 1) {
+      if (weak.size() > 200) weak.clear();
+      std::string key = fen + " " + std::to_string(elo); if (!weak.count(key)) weak[key] = UCI::move(human(fen, elo, ms / 2), false);
+      pick = -1; for (size_t i = 0; i < a.lines.size(); i++) if (a.lines[i].uci == weak[key]) pick = int(i);
+      if (pick < 0) {
+        Pos q(fen); std::string u = weak[key]; Move m = UCI::to_move(q.p, u); auto one = think(fen, std::max(40, ms / 3), 0, 1, reached, m); Line l = toLine(one[0]); l.win = std::min(l.win, a.lines[0].win); l.san = san(fen, m); l.grade = grade(fen, m, l.win, a, legal, last.capSq);
+        a.lines.push_back(l); moves.push_back(m); rm.push_back(one[0]); pick = int(a.lines.size()) - 1;
+      }
+    }
     if (!want.empty() || puzzle) { Pos q(fen); std::string f = fen; int n = 0; for (auto &r : rm) if (r.pv[0] == moves[pick]) for (Move m : r.pv) { if (n++ == 9) break; pv += (n > 1 ? " " : "") + san(f, m); q.push(m); f = q.p.fen(); } }
   }
   if (cache.size() > 64) cache.clear();
@@ -379,7 +480,7 @@ void ps_set_mode(const char *w, int p) { want = w ? w : ""; puzzle = p; if (!p) 
 char *ps_puzzle(const char *t) {
   goal = readGoal(t ? t : ""); std::ostringstream s;
   if (puzzle && goal.side && !fen.empty() && last.uci.empty()) {      // not followed from an earlier move yet, so the text decides
-    if (whiteBottom != (goal.side == 'w')) ps_flip();
+    if (!numbered && whiteBottom != (goal.side == 'w')) ps_flip();
     if (!fen.empty() && field(fen, 1)[0] != goal.side) ps_swap_turn();
   }
   s << "{\"side\":\"" << (goal.side == 'w' ? "white" : goal.side == 'b' ? "black" : "") << "\",\"goal\":\"" << goal.name << "\",\"hint\":\""
@@ -395,6 +496,10 @@ void ps_swap_turn(void) {
   if (fen.empty()) return; last = {};
   std::string b = field(fen, 0), f = b + (field(fen, 1) == "w" ? " b " : " w ") + rights(b) + " - 0 1"; if (legalFen(f)) fen = f;
 }
+void ps_set_bullet(int on) { bullet = on; }
+void ps_set_elo(int e) { elo = e >= 100 && e < 3200 ? e : 0; }
+int ps_engine(const char *path) { external::stop(); return *path && external::start(path); }
+const char *ps_engine_name(void) { static std::string n; n = external::running() ? external::name() : "built-in stockfish 11"; return n.c_str(); }
 void ps_forget_pieces(void) { reader.forget(); }
 int ps_piece_sets(void) { return int(reader.sets()); }
 void ps_free(char *s) { free(s); }

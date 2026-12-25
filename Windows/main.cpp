@@ -67,18 +67,18 @@ std::wstring score(const Move &m) {
 
 HWND win, overlay; float dpi = 1;
 std::mutex lock; std::condition_variable wake; std::vector<std::function<void()>> todo;
-Advice shown; std::atomic<bool> quit{false}, paused{false}, arrow{true}, puzzle{false}; std::atomic<int> speed{1}, want{0};
+Advice shown; std::atomic<bool> quit{false}, paused{false}, arrow{true}, puzzle{false}, bullet{false}; std::atomic<int> speed{1}, want{0}, elo{3200};          // 3200: everything it has
 const int kSpeed[] = {300, 1000, 4000}; const wchar_t *kSpeedName[] = {L"fast", L"normal", L"deep"};
 const char *kWant[] = {"best", "brilliant", "great", "tricky", "good", "mistake", "blunder"};
 std::wstring settingsFile; bool docked = true, canArrow = true;
-std::wstring testOut;
+std::wstring testOut; std::atomic<int> tookMs{0}; LARGE_INTEGER grabbed{};
 
 // ---- the solver thread ----
 void publish(const Advice &a) { { std::lock_guard<std::mutex> g(lock); shown = a; } PostMessage(win, WM_APP, 0, 0); }
 
 void think(Advice &a) {
   a.thinking = true; publish(a);
-  std::string j = take(ps_analyze(kSpeed[speed])), s = take(ps_state()), fen = text(s, "fen");
+  std::string j = take(ps_analyze(bullet ? 80 : kSpeed[speed])), s = take(ps_state()), fen = text(s, "fen");
   a.thinking = false; a.moves.clear();
   a.board = fen.substr(0, fen.find(' ')); a.whiteBottom = flag(s, "whiteBottom"); a.mine = flag(j, "mine");
   a.played = text(j, "played"); a.playedGrade = text(j, "playedGrade"); a.over = text(j, "over");
@@ -88,6 +88,7 @@ void think(Advice &a) {
     a.moves.push_back({text(l, "uci"), text(l, "san"), text(l, "grade"), atoi(text(l, "cp").c_str()), atoi(text(l, "mate").c_str())}); p++;
   }
   a.pick = atoi(text(j, "pick").c_str()); a.exact = flag(j, "exact"); a.pv = text(j, "pv");
+  LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); tookMs = int((t.QuadPart - grabbed.QuadPart) * 1000 / f.QuadPart);
   publish(a);
 }
 
@@ -109,7 +110,7 @@ bool readPuzzle(Advice &a, const uint32_t *px, int W, int H, int vx, int vy, uin
   bool changed = goal != a.goal || quote != a.quote; a.goal = goal; a.quote = quote; a.hint = hint; return changed;
 }
 
-void setMode() { ps_set_mode(kWant[want], puzzle); }
+void setMode() { ps_set_mode(kWant[want], puzzle); ps_set_bullet(bullet); ps_set_elo(elo); }
 
 void solve() {
   wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir);
@@ -117,15 +118,17 @@ void solve() {
   wchar_t brief[MAX_PATH]; GetShortPathNameW(d.c_str(), brief, MAX_PATH);          // the core opens files by ansi path
   char path[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, brief, -1, path, MAX_PATH, nullptr, nullptr);
   ps_init((std::string(path) + "\\pieces.bin").c_str()); ps_set_desktop(1); setMode();
+  wchar_t me[MAX_PATH], small[MAX_PATH]; GetModuleFileNameW(nullptr, me, MAX_PATH); std::wstring strong = std::wstring(me, wcsrchr(me, L'\\') + 1) + L"stockfish.exe";
+  if (GetShortPathNameW(strong.c_str(), small, MAX_PATH)) { char e[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, small, -1, e, MAX_PATH, nullptr, nullptr); ps_engine(e); }
 
   HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen); HBITMAP bmp = nullptr; uint32_t *bits = nullptr; int W = 0, H = 0;
-  Advice a; int misses = 0; uint64_t words = 0; DWORD lastRead = 0; bool wasPuzzle = false;
+  Advice a; int misses = 0; uint64_t words = 0; DWORD lastRead = 0, lastFull = 0; bool wasPuzzle = false, still = false; uint64_t looked = 0;
   while (!quit) {
     std::vector<std::function<void()>> jobs;
-    { std::unique_lock<std::mutex> g(lock); wake.wait_for(g, std::chrono::milliseconds(a.board.empty() ? 500 : 200), [] { return quit || !todo.empty(); }); jobs.swap(todo); }
+    { std::unique_lock<std::mutex> g(lock); wake.wait_for(g, std::chrono::milliseconds(a.board.empty() ? 400 : bullet ? 25 : 120), [] { return quit || !todo.empty(); }); jobs.swap(todo); }
     if (quit) break;
     for (auto &f : jobs) f();
-    if (!jobs.empty() && !a.board.empty()) think(a);
+    if (!jobs.empty()) { still = false; if (!a.board.empty()) think(a); }
     if (paused) continue;
     int x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN), w = GetSystemMetrics(SM_CXVIRTUALSCREEN), h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (w != W || h != H) {
@@ -133,10 +136,17 @@ void solve() {
       HBITMAP n = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, (void **)&bits, nullptr, 0); if (!n) continue;
       SelectObject(mem, n); if (bmp) DeleteObject(bmp); bmp = n; W = w; H = h;
     }
-    if (!BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY)) continue;       // screen locked, or a uac prompt
-    GdiFlush();
-    for (size_t i = 0, n = size_t(w) * h; i < n; i++) { uint32_t p = bits[i]; bits[i] = (p & 0xff00ff00) | (p >> 16 & 255) | (p & 255) << 16; }
-    std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status");
+    // once the board is found only the board gets looked at, which is much quicker. the rest stays black
+    bool full = a.board.empty() || puzzle != wasPuzzle || (puzzle && GetTickCount() - lastFull > 1200); RECT k = {0, 0, w, h};
+    if (full) lastFull = GetTickCount(); else k = {max(0L, a.where.left - x - 4), max(0L, a.where.top - y - 4), min(LONG(w), a.where.right - x + 4), min(LONG(h), a.where.bottom - y + 4)};
+    if (k.right <= k.left || k.bottom <= k.top) { a = {}; continue; }
+    if (!BitBlt(mem, k.left, k.top, k.right - k.left, k.bottom - k.top, screen, x + k.left, y + k.top, SRCCOPY)) continue;       // screen locked, or a uac prompt
+    GdiFlush(); if (!still) QueryPerformanceCounter(&grabbed); uint64_t sum = 14695981039346656037ull;
+    for (LONG r = k.top; r < k.bottom; r++) { uint32_t *q = bits + size_t(r) * w; for (LONG c = k.left; c < k.right; c++) { uint32_t p = q[c]; sum = (sum ^ p) * 1099511628211ull; q[c] = (p & 0xff00ff00) | (p >> 16 & 255) | (p & 255) << 16; } }
+    auto wipe = [&] { for (LONG r = k.top; r < k.bottom; r++) SecureZeroMemory(bits + size_t(r) * w + k.left, size_t(k.right - k.left) * 4); };
+    if (!full && still && sum == looked) { wipe(); continue; }          // nothing changed since the last look
+    looked = sum;
+    std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status"); still = st == "same";
     size_t b = s.find("\"board\":["); float bx = 0, by = 0, bs = 0;
     if (b != std::string::npos) sscanf(s.c_str() + b + 9, "%f,%f,%f", &bx, &by, &bs);
     RECT at = {LONG(x + bx), LONG(y + by), LONG(x + bx + bs), LONG(y + by + bs)};
@@ -144,15 +154,16 @@ void solve() {
     if (fresh) a.where = at;
     if (puzzle != wasPuzzle) { wasPuzzle = puzzle; words = 0; a.goal = a.quote = a.hint = ""; }
     if (puzzle && (fresh || (st == "same" && GetTickCount() - lastRead > 1200))) { reworded = readPuzzle(a, bits, w, h, x, y, words); lastRead = GetTickCount(); }
-    SecureZeroMemory(bits, size_t(w) * h * 4);         // read, so gone. a grab never outlives the read, or touches the disk
+    wipe();         // read, so gone. a grab never outlives the read, or touches the disk
     if (flag(s, "learned")) a.learned = true;
     if (fresh || st == "same") a.guessed = flag(s, "guessed");
     if (st == "new") { misses = 0; a.status = st; think(a); }
+    else if (st == "held") misses = 0;                 // a piece in your hand, or a popup. the last move still stands
     else if (st == "same") {
       misses = 0; bool moved = std::abs(at.left - a.where.left) > 1 || std::abs(at.top - a.where.top) > 1 || std::abs(at.right - a.where.right) > 2;
       a.status = st; if (moved) a.where = at;
       if (a.board.empty() || reworded) think(a); else if (moved) publish(a);
-    } else if (++misses == (st == "moving" ? 12 : 4)) { bool l = a.learned; a = {}; a.learned = l; a.status = st == "moving" ? "unclear" : st; publish(a); }
+    } else if (++misses == (st == "moving" ? 12 : 4) * (bullet ? 5 : 2)) { bool l = a.learned; a = {}; a.learned = l; a.status = st == "moving" ? "unclear" : st; publish(a); }
   }
   if (bmp) DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr, screen);
 }
@@ -180,18 +191,22 @@ void badge(Graphics &g, const std::string &grade, float x, float y, float d) {
   label(g, k.mark, x - d, y, d * 3, d * (wcslen(k.mark) > 1 && k.mark[0] == 0x2713 ? .42f : .55f), kDark, true, StringAlignmentCenter, L"Segoe UI Symbol", d);
 }
 
-const int kW = 432, kH = 156;                 // client size at 96 dpi
-enum Id { None, Speed0, Want0 = 10, Puzzle = 20, More, Close };
+const int kW = 432, kH = 192;                 // client size at 96 dpi
+enum Id { None, Speed0, Want0 = 10, Puzzle = 20, Bullet, More, Close, Slider = 30 };
 struct Chip { int id; RectF r; const wchar_t *name; bool on, dim; };
 std::vector<Chip> chips() {
   std::vector<Chip> v; float x = 12;
   static const wchar_t *names[] = {L"best", L"brilliant", L"great", L"tricky", L"good", L"mistake", L"blunder"}; static const float w[] = {44, 66, 50, 52, 50, 66, 66};
-  for (int i = 0; i < 7; i++) { v.push_back({Want0 + i, RectF(x, 80, w[i], 28), names[i], want == i && !puzzle, puzzle}); x += w[i] + 2.3f; }
-  x = 12; for (int i = 0; i < 3; i++) { float n = i == 1 ? 62.f : 50.f; v.push_back({Speed0 + i, RectF(x, 116, n, 28), kSpeedName[i], speed == i, false}); x += n + 2; }
-  v.push_back({Puzzle, RectF(kW - 12 - 104, 116, 104, 28), L"puzzle mode", puzzle, false});
+  for (int i = 0; i < 7; i++) { v.push_back({Want0 + i, RectF(x, 80, w[i], 28), names[i], want == i && !puzzle, puzzle || bullet}); x += w[i] + 2.3f; }
+  x = 12; for (int i = 0; i < 3; i++) { float n = i == 1 ? 62.f : 50.f; v.push_back({Speed0 + i, RectF(x, 152, n, 28), kSpeedName[i], speed == i && !bullet, bullet}); x += n + 2; }
+  v.push_back({Bullet, RectF(kW - 12 - 104 - 62, 152, 58, 28), L"bullet", bullet, false}); v.push_back({Puzzle, RectF(kW - 12 - 104, 152, 104, 28), L"puzzle mode", puzzle, false});
   v.push_back({More, RectF(kW - 72, 8, 30, 28), L"\u2026", false, false}); v.push_back({Close, RectF(kW - 40, 8, 30, 28), L"\u2715", false, false});
   return v;
 }
+// the rating it plays like
+const RectF kTrack(100, 128, 250, 4);
+bool eloCounts() { return !puzzle && (want == 0 || bullet); }
+int eloAt(float x) { return max(100, min(3200, 100 + int((x - kTrack.X) / kTrack.Width * 31 + .5f) * 100)); }
 void pill(Graphics &g, const RectF &r, unsigned color) {
   GraphicsPath p; p.AddArc(r.X, r.Y, r.Height, r.Height, 90, 180); p.AddArc(r.X + r.Width - r.Height, r.Y, r.Height, r.Height, 270, 180); p.CloseFigure(); SolidBrush b(rgb(color)); g.FillPath(&b, &p);
 }
@@ -218,7 +233,8 @@ void paint(Graphics &g, const Advice &a) {
     if (puzzle) {
       under = numbered(a);
       if (!a.quote.empty()) under = L"\u201c" + wide(a.quote) + L"\u201d  " + under;
-    } else if (!a.exact) under = std::wstring(L"no ") + wide(kWant[want]) + L" move here. this is the closest.";
+    } else if (elo < 3200 && eloCounts()) under = L"how a " + std::to_wstring(elo) + (a.pick ? L" might play it. best was " + wide(a.moves[0].san) + L", " + score(a.moves[0]) + L"." : L" might play it. it's also the best move.");
+    else if (!a.exact) under = std::wstring(L"no ") + wide(kWant[want]) + L" move here. this is the closest.";
     else if (want) under = L"best was " + wide(a.moves[0].san) + L", " + score(a.moves[0]) + L".";
     else { under = L"then "; int n = 0; for (auto &o : a.moves) if (&o != m && o.grade != "blunder" && o.grade != "miss" && o.grade != "mistake" && n++ < 3) under += (n > 1 ? L", " : L"") + wide(o.san) + L" " + score(o); if (!n) under = L"everything else is worse."; }
   } else if (!a.playedGrade.empty()) {
@@ -228,6 +244,10 @@ void paint(Graphics &g, const Advice &a) {
   if (head.empty() && a.guessed) under = L"new pieces to me, so check it. " + under;
   if (!head.empty()) label(g, head, 14, 8, 300, 20, kText, true, StringAlignmentNear, L"Segoe UI", 32);
   { Font f(L"Segoe UI", 13, FontStyleRegular, UnitPixel); SolidBrush b(rgb(kMuted)); StringFormat sf; sf.SetTrimming(StringTrimmingEllipsisWord); g.DrawString(under.c_str(), -1, &f, RectF(12, 41, kW - 24, 36), &sf, &b); }
+  { bool on = eloCounts(); float f = (elo - 100) / 3100.f; RectF t = kTrack, d = kTrack; d.Width = max(t.Height, t.Width * f);
+    label(g, L"plays like", 18, 114, 80, 13, on ? kText : 0x5a5760, false, StringAlignmentNear, L"Segoe UI", 32); pill(g, t, 0x3a3840); pill(g, d, on ? kAccent : 0x5a5760);
+    SolidBrush b(rgb(on ? kText : 0x5a5760)); g.FillEllipse(&b, t.X + t.Width * f - 8, t.Y + 2 - 8, 16.f, 16.f);
+    label(g, elo >= 3200 ? L"3200" : std::to_wstring(elo), 366, 114, 60, 13, on ? kText : 0x5a5760, true, StringAlignmentNear, L"Segoe UI", 32); }
   for (auto &c : chips()) {
     if (c.on) pill(g, c.r, c.id >= Want0 && c.id < Puzzle ? gradeOf(kWant[c.id - Want0]).color : kAccent);
     label(g, c.name, c.r.X - 6, c.r.Y, c.r.Width + 12, 13, c.on ? kDark : c.dim ? 0x5a5760 : c.id >= More ? kMuted : kText, c.on, StringAlignmentCenter, c.id >= More ? L"Segoe UI Symbol" : L"Segoe UI", c.r.Height);
@@ -269,7 +289,7 @@ void savePicture(const Advice &a) {           // for ci: write what the window s
   FILE *f = _wfopen((testOut + L".txt").c_str(), L"w");
   fprintf(f, "%s %s %s at %ld,%ld,%ld overlay %d\n", a.board.c_str(), a.move() ? a.move()->san.c_str() : "-", a.move() ? a.move()->grade.c_str() : "-", a.where.left, a.where.top, a.where.right - a.where.left, IsWindowVisible(overlay) != 0);
   RECT r; GetWindowRect(win, &r);
-  fprintf(f, "bar at %ld,%ld goal [%s] quote [%s] pv [%s] ocr %d\n", r.left, r.top, a.goal.c_str(), a.quote.c_str(), a.pv.c_str(), canReadText());
+  fprintf(f, "bar at %ld,%ld goal [%s] quote [%s] pv [%s] ocr %d took %d ms engine [%s]\n", r.left, r.top, a.goal.c_str(), a.quote.c_str(), a.pv.c_str(), canReadText(), tookMs.load(), ps_engine_name());
   fclose(f); SetTimer(win, 9, 1500, nullptr);
 }
 Advice now() { std::lock_guard<std::mutex> g(lock); return shown; }
@@ -277,9 +297,9 @@ void refresh() { drawOverlay(now()); InvalidateRect(win, nullptr, FALSE); }
 int number(const wchar_t *k, int d) { return int(GetPrivateProfileIntW(L"overlay", k, d, settingsFile.c_str())); }
 void remember() {
   auto put = [](const wchar_t *k, int v) { WritePrivateProfileStringW(L"overlay", k, std::to_wstring(v).c_str(), settingsFile.c_str()); };
-  if (testOut.empty()) { put(L"speed", speed); put(L"want", want); put(L"puzzle", puzzle); put(L"arrow", arrow); }
+  if (testOut.empty()) { put(L"speed", speed); put(L"want", want); put(L"puzzle", puzzle); put(L"arrow", arrow); put(L"bullet", bullet); put(L"elo", elo); }
 }
-int hit(POINT p) { for (auto &c : chips()) if (c.r.Contains(p.x / dpi, p.y / dpi)) return c.id; return None; }
+int hit(POINT p) { for (auto &c : chips()) if (c.r.Contains(p.x / dpi, p.y / dpi)) return c.id; float x = p.x / dpi, y = p.y / dpi; return y > 114 && y < 146 && x > kTrack.X - 14 && x < kTrack.X + kTrack.Width + 14 ? int(Slider) : int(None); }
 void menu() {
   HMENU m = CreatePopupMenu(); UINT no = now().board.empty() ? MF_GRAYED : 0;
   AppendMenuW(m, !canArrow ? MF_GRAYED : arrow ? MF_CHECKED : 0, 1, canArrow ? L"arrow on the game" : L"arrow on the game (needs windows 10 2004)"); AppendMenuW(m, docked ? MF_CHECKED : 0, 2, L"stay next to the board");
@@ -293,9 +313,10 @@ void menu() {
   DestroyMenu(m); refresh();
 }
 void click(int id) {
-  if (id >= Speed0 && id < Speed0 + 3) speed = id - Speed0;
-  else if (id >= Want0 && id < Want0 + 7) { want = id - Want0; puzzle = false; }
-  else if (id == Puzzle) puzzle = !puzzle;
+  if (id >= Speed0 && id < Speed0 + 3) { speed = id - Speed0; bullet = false; }
+  else if (id >= Want0 && id < Want0 + 7) { want = id - Want0; puzzle = bullet = false; }
+  else if (id == Puzzle) { puzzle = !puzzle; bullet = false; }
+  else if (id == Bullet) { bullet = !bullet; puzzle = false; if (bullet) want = 0; }
   else if (id == More) return menu();
   else if (id == Close) { DestroyWindow(win); return; }
   else return;
@@ -313,7 +334,9 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_NCLBUTTONDBLCLK: return 0;
     case WM_NCRBUTTONUP: case WM_RBUTTONUP: menu(); return 0;
     case WM_EXITSIZEMOVE: docked = false; return 0;
-    case WM_LBUTTONUP: click(hit({GET_X_LPARAM(l), GET_Y_LPARAM(l)})); return 0;
+    case WM_LBUTTONDOWN: if (hit({GET_X_LPARAM(l), GET_Y_LPARAM(l)}) == Slider) { SetCapture(h); if (!eloCounts()) { puzzle = false; want = 0; } elo = eloAt(GET_X_LPARAM(l) / dpi); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_MOUSEMOVE: if (GetCapture() == h) { elo = eloAt(GET_X_LPARAM(l) / dpi); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_LBUTTONUP: if (GetCapture() == h) { ReleaseCapture(); remember(); ask(setMode); refresh(); return 0; } click(hit({GET_X_LPARAM(l), GET_Y_LPARAM(l)})); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;       // the game keeps the keyboard
     case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, LOWORD(l) == HTCLIENT ? IDC_HAND : IDC_SIZEALL)); return TRUE;
     case WM_DPICHANGED: { dpi = HIWORD(w) / 96.f; RECT *r = (RECT *)l; SetWindowPos(h, nullptr, r->left, r->top, int(kW * dpi), int(kH * dpi), SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
@@ -332,8 +355,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
   SetUnhandledExceptionFilter(crashed);
   int argc; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc); 
   wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir); std::wstring home = std::wstring(dir) + L"\\puzzlesolvi"; CreateDirectoryW(home.c_str(), nullptr); settingsFile = home + L"\\settings.ini";
-  speed = max(0, min(2, number(L"speed", 1))); want = max(0, min(6, number(L"want", 0))); puzzle = number(L"puzzle", 0) != 0; arrow = number(L"arrow", 1) != 0;
-  if (argc > 2 && !wcscmp(argv[1], L"--picture")) { testOut = argv[2]; want = argc > 3 ? _wtoi(argv[3]) : 0; puzzle = argc > 4 && _wtoi(argv[4]); }     // for ci
+  speed = max(0, min(2, number(L"speed", 1))); want = max(0, min(6, number(L"want", 0))); puzzle = number(L"puzzle", 0) != 0; arrow = number(L"arrow", 1) != 0; bullet = number(L"bullet", 0) != 0; elo = max(100, min(3200, number(L"elo", 3200)));
+  if (argc > 2 && !wcscmp(argv[1], L"--picture")) { testOut = argv[2]; want = argc > 3 ? _wtoi(argv[3]) : 0; puzzle = argc > 4 && _wtoi(argv[4]); bullet = argc > 5 && _wtoi(argv[5]); elo = argc > 6 ? _wtoi(argv[6]) : 3200; }     // for ci
   GdiplusStartupInput in; ULONG_PTR token; GdiplusStartup(&token, &in, nullptr);
   WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(1)); wc.lpszClassName = L"puzzlesolvi"; wc.hbrBackground = CreateSolidBrush(kCanvas); RegisterClassW(&wc);
   WNDCLASSW ov{}; ov.lpfnWndProc = DefWindowProcW; ov.hInstance = inst; ov.lpszClassName = L"puzzlesolvi-arrow"; RegisterClassW(&ov);
@@ -345,5 +368,5 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
   if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) if (auto f = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute")) { COLORREF edge = RGB(0x7a, 0x77, 0x82); f(win, 34, &edge, sizeof edge); }
   ShowWindow(win, show); std::thread t(solve);
   MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
-  quit = true; wake.notify_one(); t.join(); GdiplusShutdown(token); ExitProcess(0);
+  quit = true; wake.notify_one(); t.join(); ps_engine(""); GdiplusShutdown(token); ExitProcess(0);
 }

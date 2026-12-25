@@ -27,3 +27,6 @@ build/win/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(WINCXX) $(FLAGS) -mpopcnt -DUSE_POPCNT -DUSE_SSE2 -c $< -o $@
 -include $(WOBJ:.o=.d)
+
+build/tune_elo: Tests/tools/tune_elo.cpp Core/engine.cpp build/cli
+	$(CXX) $(FLAGS) $< $(filter-out build/Tests/%.o build/Core/engine.o,$(OBJ)) -o $@

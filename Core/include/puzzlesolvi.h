@@ -22,6 +22,13 @@ char *ps_puzzle(const char *text);
 void ps_flip(void);
 /// swap whose turn it is, when it guessed wrong.
 void ps_swap_turn(void);
+/// a stronger uci engine to use, as a path to its program. 1 if it started. without one the built-in engine does it all.
+int ps_engine(const char *path);
+const char *ps_engine_name(void);
+/// quick answers for bullet: fewer lines, no slow grading.
+void ps_set_bullet(int on);
+/// play like this rating, 100 to 3199. anything else is full strength.
+void ps_set_elo(int elo);
 void ps_forget_pieces(void);
 int ps_piece_sets(void);
 void ps_free(char *s);

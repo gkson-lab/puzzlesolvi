@@ -15,9 +15,15 @@ overlay: an arrow on the game, and a small bar that docks to the board (drag it 
 - **speed:** fast 0.3 s, normal 1 s, deep 4 s a move. move types other than best take half as long again, since every move gets graded.
 - **puzzle mode:** reads the words around the board ("white to move", "mate in 2", the coach's bubble) with windows' own offline
   text recognition, takes the side and the goal from them, and shows the whole solution.
+- **plays like:** a slider from 100 to 3200. all the way right is full strength. from 1320 up it's stockfish's own limiter, below that the app adds slips,
+  tuned by matches (`Tests/tools/tune_elo.cpp`). it's an engine's scale, so it won't match a site's ratings exactly.
+- **bullet:** looks at the board 40 times a second and thinks 0.08 s a move.
 - **the … menu:** arrow on or off, board upside down, other side's turn, forget learned pieces.
 
 it isn't code signed, so windows asks once: more info, run anyway. needs windows 10 (2004) or newer.
+
+the zip comes with stockfish 19, which runs next to the app on all but two of your cpu threads. without it the built-in stockfish 11 does the work.
+it's for bots, puzzles and practice: sites ban people for using an engine against other players.
 
 a screen grab is wiped from memory as soon as the board has been read, and never touches the disk. it only keeps your settings
 and the piece shapes it has learned (`%LOCALAPPDATA%\puzzlesolvi`, 200 kb at most). its own window and arrow don't show up in screen captures, or it would read its own board.
