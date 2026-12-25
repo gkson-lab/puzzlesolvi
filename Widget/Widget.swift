@@ -17,7 +17,7 @@ struct MoveActivity: Widget {
         } dynamicIsland: { ctx in
             let a = ctx.state
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.bottom) { Panel(advice: a, board: 108).padding(.horizontal, 4) }
+                DynamicIslandExpandedRegion(.bottom) { Panel(advice: a, board: 88, tight: true).padding(.horizontal, 4) }
             } compactLeading: {
                 Mark(advice: a)
             } compactTrailing: {
@@ -56,21 +56,22 @@ private struct Mark: View {
 private struct Panel: View {
     let advice: Advice
     let board: CGFloat
+    var tight = false       // the open island is 160pt tall at most, camera included
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             if !advice.board.isEmpty { MiniBoard(advice: advice).frame(width: board, height: board) }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(advice.headline).font(.system(size: 13)).foregroundStyle(Ink.muted)
+            VStack(alignment: .leading, spacing: tight ? 3 : 6) {
+                if !tight || advice.phase != .yours { Text(advice.headline).font(.system(size: 13)).foregroundStyle(Ink.muted) }
                 switch advice.phase {
                 case .yours:
                     if let m = advice.best {
                         HStack(spacing: 8) {
                             GradeBadge(grade: m.grade, size: 24)
-                            Text(m.san).font(.system(size: 28, weight: .bold)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.6)
+                            Text(m.san).font(.system(size: tight ? 24 : 28, weight: .bold)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.6)
                         }
                         Text("\(m.grade), \(m.score)").font(.system(size: 13)).foregroundStyle(Grade(m.grade).color).lineLimit(1)
                     }
-                    ForEach(advice.moves.dropFirst().prefix(2), id: \.uci) { m in
+                    ForEach(advice.worthPlaying.dropFirst().prefix(tight ? 1 : 2), id: \.uci) { m in
                         HStack(spacing: 6) {
                             GradeBadge(grade: m.grade, size: 15)
                             Text(m.san).foregroundStyle(Ink.text)
@@ -82,7 +83,7 @@ private struct Panel: View {
                 case .theirs where !advice.playedGrade.isEmpty:
                     HStack(spacing: 8) {
                         GradeBadge(grade: advice.playedGrade, size: 24)
-                        Text(advice.played).font(.system(size: 28, weight: .bold)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.6)
+                        Text(advice.played).font(.system(size: tight ? 24 : 28, weight: .bold)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.6)
                     }
                     Text("you played: \(advice.playedGrade)").font(.system(size: 13)).foregroundStyle(Grade(advice.playedGrade).color).lineLimit(1)
                 case .unknown:

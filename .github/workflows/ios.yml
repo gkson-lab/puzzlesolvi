@@ -36,7 +36,7 @@ jobs:
           mkdir -p shots; SIMCTL_CHILD_PS_DEMO="$PWD/Tests/demo" xcrun simctl launch $ID studio.gklabs.puzzlesolvi
           sleep 6; xcrun simctl io $ID screenshot shots/0-app.png
           xcrun simctl launch $ID com.apple.Preferences
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 1; xcrun simctl io $ID screenshot shots/island-$i.png; done
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 1.5; xcrun simctl io $ID screenshot shots/island-$i.png; done
           xcrun simctl launch $ID studio.gklabs.puzzlesolvi; sleep 2; xcrun simctl io $ID screenshot shots/9-app.png
       - name: keep the screenshots with the build
         if: always()

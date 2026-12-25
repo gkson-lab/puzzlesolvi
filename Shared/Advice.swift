@@ -19,6 +19,10 @@ struct Advice: Codable, Hashable {
     var played = "", playedGrade = "", over = ""
 
     var best: Move? { moves.first }
+    /// The best move and any others worth playing. Blunders are listed in the app, never suggested.
+    var worthPlaying: [Move] {
+        moves.enumerated().filter { $0.offset == 0 || ["brilliant", "great", "best", "excellent", "good"].contains($0.element.grade) }.map(\.element)
+    }
 
     var headline: String {
         switch phase {
@@ -110,7 +114,7 @@ struct MiniBoard: View {
                 let p = cells[advice.whiteBottom ? i : 63 - i]
                 if p != "." { ctx.draw(Image((p.isUppercase ? "w" : "b") + p.uppercased()), in: box) }
             }
-            for m in advice.moves.prefix(arrows).reversed() {
+            for m in advice.worthPlaying.prefix(arrows).reversed() {
                 guard let a = spot(m.uci.prefix(2)), let b = spot(m.uci.dropFirst(2).prefix(2)) else { continue }
                 let p = CGPoint(x: (a.x + 0.5) * s, y: (a.y + 0.5) * s), q = CGPoint(x: (b.x + 0.5) * s, y: (b.y + 0.5) * s)
                 let d = max(hypot(q.x - p.x, q.y - p.y), 1), u = CGPoint(x: (q.x - p.x) / d, y: (q.y - p.y) / d), h = s * 0.42
