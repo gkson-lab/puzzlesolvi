@@ -111,6 +111,7 @@ void solve() {
     GdiFlush();
     for (size_t i = 0, n = size_t(w) * h; i < n; i++) { uint32_t p = bits[i]; bits[i] = (p & 0xff00ff00) | (p >> 16 & 255) | (p & 255) << 16; }
     std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status");
+    SecureZeroMemory(bits, size_t(w) * h * 4);         // read, so gone. a grab never outlives the read, or touches the disk
     size_t b = s.find("\"board\":["); float bx = 0, by = 0, bs = 0;
     if (b != std::string::npos) sscanf(s.c_str() + b + 9, "%f,%f,%f", &bx, &by, &bs);
     RECT at = {LONG(x + bx), LONG(y + by), LONG(x + bx + bs), LONG(y + by + bs)};
@@ -216,7 +217,7 @@ void drawOverlay(const Advice &a) {
 // ---- windows ----
 void savePicture(const Advice &a) {           // for ci: write what the window shows, and quit
   Bitmap b(int(kW * dpi), int(kH * dpi), PixelFormat32bppARGB); { Graphics g(&b); paint(g, a); }
-  CLSID png; CLSIDFromString(L"{557cf406-1a04-11d3-9a73-0000f81ef32e}", &png); b.Save(testOut.c_str(), &png);
+  CLSID png; CLSIDFromString(L"{557cf406-1a04-11d3-9a73-0000f81ef32e}", &png); b.Save(testOut.c_str(), &png, nullptr);
   FILE *f = _wfopen((testOut + L".txt").c_str(), L"w");
   fprintf(f, "%s %s %s at %ld,%ld,%ld overlay %d\n", a.board.c_str(), a.moves.empty() ? "-" : a.moves[0].san.c_str(), a.moves.empty() ? "-" : a.moves[0].grade.c_str(), a.where.left, a.where.top, a.where.right - a.where.left, IsWindowVisible(overlay) != 0);
   fclose(f); SetTimer(win, 9, 1500, nullptr);

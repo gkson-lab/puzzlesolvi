@@ -12,7 +12,7 @@ get `puzzlesolvi.exe` from the newest "windows" [release](https://github.com/gks
 a chess board anywhere on your screen, draws the best move on top of it, and lists the others with their grades. it isn't
 code signed, so windows asks once: more info, run anyway. needs windows 10 (2004) or newer.
 
-screen grabs live in one block of memory that the next one overwrites. the only file it keeps is the piece shapes it has learned
+a screen grab is wiped from memory as soon as the board has been read, and never touches the disk. the only file it keeps is the piece shapes it has learned
 (`%LOCALAPPDATA%\\puzzlesolvi`, 200 kb at most). its own window and arrow don't show up in screen captures, or it would read its own board.
 
 ## install on an iphone
