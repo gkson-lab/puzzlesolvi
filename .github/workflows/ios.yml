@@ -38,10 +38,7 @@ jobs:
           xcrun simctl launch $ID com.apple.Preferences
           for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 1; xcrun simctl io $ID screenshot shots/island-$i.png; done
           xcrun simctl launch $ID studio.gklabs.puzzlesolvi; sleep 2; xcrun simctl io $ID screenshot shots/9-app.png
-      - uses: actions/upload-artifact@v4
+      - name: keep the screenshots with the build
         if: always()
-        with:
-          name: shots
-          path: |
-            shots
-            *.log
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: zip -qr shots.zip shots *.log && gh release upload "build-${{ github.run_number }}" shots.zip
