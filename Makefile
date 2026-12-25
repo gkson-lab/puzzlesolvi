@@ -17,8 +17,8 @@ WSRC = $(wildcard Core/*.cpp Core/stockfish/*.cpp Core/stockfish/syzygy/*.cpp Wi
 WOBJ = $(WSRC:%.cpp=build/win/%.o)
 windows: build/puzzlesolvi.exe
 build/puzzlesolvi.exe: $(WOBJ) build/win/app.res
-	$(WINCXX) -static -s -mwindows $^ -o $@ -lgdiplus -lgdi32 -lole32 -luuid -lshell32
-build/win/app.res: Windows/app.rc $(wildcard Windows/*.manifest Windows/pieces/*)
+	$(WINCXX) -static -s -mwindows $^ -o $@ -lgdiplus -lgdi32 -lole32 -luuid -lshell32 -lruntimeobject
+build/win/app.res: Windows/app.rc $(wildcard Windows/*.manifest)
 	@mkdir -p $(@D)
 	$(WINDRES) $< -O coff -o $@
 build/win/%.o: %.cpp

@@ -11,8 +11,10 @@
 #include "stockfish/uci.h"
 #include <cmath>
 #include <cstring>
+#include <algorithm>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <sstream>
 
 namespace PSQT { void init(); }
@@ -29,6 +31,8 @@ std::string fen, pending;          // current position, and a placement seen onc
 int pendingCount = 0;
 Played last;
 std::map<std::string, Analysis> cache;
+std::string want; bool puzzle = false;
+struct Goal { char side = 0; int mate = 0; bool sacrifice = false; char piece = 0; std::string name, quote; } goal;
 
 double winChance(int cp) { return 100 / (1 + std::exp(-0.00368 * cp)); }
 std::string field(const std::string &f, int n) { std::istringstream s(f); std::string t; while (n-- >= 0) s >> t; return t; }
@@ -115,6 +119,95 @@ std::string grade(const std::string &f, Move m, double win, const Analysis &a, i
   return loss <= 20 ? "mistake" : "blunder";
 }
 
+using RootLines = std::vector<Search::RootMove>;
+RootLines search(const std::string &f, int ms, int depth, int count, Move only = MOVE_NONE) {
+  auto *old = std::cout.rdbuf(&nullbuf);
+  Options["MultiPV"] = std::to_string(count);
+  StateListPtr states(new std::deque<StateInfo>(1));
+  Position p; p.set(f, false, &states->back(), Threads.main());
+  Search::LimitsType lim; lim.startTime = now(); lim.movetime = ms; lim.depth = depth; if (only) lim.searchmoves.push_back(only);
+  Threads.start_thinking(p, states, lim, false);
+  Threads.main()->wait_for_search_finished();
+  std::cout.rdbuf(old);
+  RootLines rm(Threads.main()->rootMoves.begin(), Threads.main()->rootMoves.end());
+  if (int(rm.size()) > count) rm.erase(rm.begin() + count, rm.end());
+  return rm;
+}
+Line toLine(const Search::RootMove &r) {
+  Line l; Value v = r.score != -VALUE_INFINITE ? r.score : r.previousScore;
+  if (v == -VALUE_INFINITE) return l;
+  l.uci = UCI::move(r.pv[0], false);
+  if (std::abs(v) >= VALUE_MATE - MAX_PLY) { l.mate = (v > 0 ? VALUE_MATE - v + 1 : -VALUE_MATE - v) / 2; l.win = v > 0 ? 100 : 0; l.cp = v > 0 ? 10000 : -10000; }
+  else { l.cp = v * 100 / PawnValueEg; l.win = winChance(l.cp); }
+  return l;
+}
+
+// a trap: a reply that looks good, because it takes something that seems free or tops a quick glance, but loses the thread
+bool tricky(const std::string &f, Move m) {
+  Pos q(f); q.push(m); if (MoveList<LEGAL>(q.p).size() < 2) return false;
+  std::string g = q.p.fen();
+  TT.clear();                       // a glance must not remember what the deep search found
+  auto glance = search(g, 0, 1, 250); auto real = search(g, 0, 11, 1);
+  Move good = real[0].pv[0]; Line t = toLine(real[0]); int plain = 0; std::vector<Move> bait;
+  for (auto &r : glance) if (r.pv[0] == good) plain = toLine(r).cp;
+  if (glance[0].pv[0] != good && toLine(glance[0]).cp - plain >= 80) bait.push_back(glance[0].pv[0]);
+  for (auto &r : glance) { Move c = r.pv[0]; if (c != good && type_of(c) == NORMAL && q.p.capture(c) && toLine(r).cp >= plain - 30 && bait.size() < 3) bait.push_back(c); }
+  for (Move c : bait) { Line b = toLine(search(g, 0, 11, 1, c)[0]); if (t.win - b.win >= 18 && t.cp - b.cp >= 150) return true; }
+  return false;
+}
+
+// the asked-for grade, else the closest one there is
+int choose(const Analysis &a, bool &exact) {
+  exact = true; if (want.empty() || want == "best" || a.lines.empty()) return 0;
+  static const std::map<std::string, std::vector<std::string>> near = {
+    {"brilliant", {"great", "tricky", "best"}}, {"great", {"brilliant", "best"}}, {"tricky", {"brilliant", "great", "best"}},
+    {"good", {"excellent", "inaccuracy", "best"}}, {"mistake", {"miss", "inaccuracy", "blunder", "good"}}, {"blunder", {"miss", "mistake", "inaccuracy", "good"}}};
+  auto find = [&](const std::string &g) { for (size_t i = 0; i < a.lines.size(); i++) if (a.lines[i].grade == g) return int(i); return -1; };
+  int i = want == "blunder" && a.lines.back().grade == "blunder" ? int(a.lines.size()) - 1 : find(want);
+  if (i >= 0) return i;
+  exact = false; auto n = near.find(want);
+  if (n != near.end()) for (auto &g : n->second) if ((i = find(g)) >= 0) return i;
+  return 0;
+}
+// puzzles have one answer. a hint only decides between moves that are as good
+int solution(const Analysis &a, const std::vector<Move> &moves) {
+  if (a.lines.empty()) return 0;
+  const Line &top = a.lines[0]; Pos q(fen);
+  auto equal = [&](const Line &l) { return top.mate > 0 ? l.mate > 0 && l.mate <= std::max(top.mate, goal.mate) : top.win - l.win <= 2; };
+  for (size_t i = 0; i < a.lines.size(); i++) if (goal.sacrifice && equal(a.lines[i]) && a.lines[i].grade == "brilliant") return int(i);
+  for (size_t i = 0; i < a.lines.size(); i++) if (goal.piece && equal(a.lines[i]) && " PNBRQK"[type_of(q.p.piece_on(from_sq(moves[i])))] == goal.piece) return int(i);
+  return 0;
+}
+
+Goal readGoal(const std::string &raw) {
+  Goal g; std::string t, low; for (char c : raw) t += c == '\r' || c == '"' || c == '\\' ? ' ' : c;
+  for (char c : t) low += c == '\n' ? ' ' : char(tolower((unsigned char)c));
+  std::vector<std::pair<size_t, size_t>> hits; std::smatch m;
+  auto look = [&](const char *re) { if (!std::regex_search(low, m, std::regex(re))) return false; hits.push_back({m.position(0), m.position(0) + m.length(0)}); return true; };
+  if (look("\\b(white|black) t[o0] (move|play)") || look("\\b(white|black)'?s (turn|move)\\b")) g.side = m[1].str()[0];
+  else if (look("\\b(best|move|moves|line|win|mate|checkmate|playing|play|solve)\\b[^.!?]{0,24}\\b(for|as|with) (white|black)\\b")) g.side = m[3].str()[0];
+  if (look("mate in (\\d|one|two|three|four|five)\\b")) {
+    std::string n = m[1]; const char *w[] = {"", "one", "two", "three", "four", "five"};
+    g.mate = isdigit(n[0]) ? n[0] - '0' : 0; for (int i = 1; i < 6; i++) if (n == w[i]) g.mate = i;
+    if (g.mate) g.name = "mate in " + std::to_string(g.mate);
+  } else if (look("(find|deliver|force|for|is a|the) (the |a )?(check)?mate\\b")) { g.mate = 9; g.name = "checkmate"; }
+  else if (look("\\bwin(ning)? (the |a |some |their )?(material|queen|rook|bishop|knight|piece|pawn|exchange)\\b")) g.name = "win " + (m[2].str() == "some " ? "" : m[2].str()) + m[3].str();
+  else if (look("\\b(save the game|equality|equal|hold the draw|find a draw)\\b")) g.name = "hold on";
+  if (look("\\bsacrific")) g.sacrifice = true;
+  if (look("\\b(use|move|bring|play|with|activate) (your|the) (queen|rook|bishop|knight|king|pawn)\\b")) { std::string n = m[3]; g.piece = n == "knight" ? 'N' : char(toupper(n[0])); }
+  // quote the lines it came from, as they stand on screen
+  std::sort(hits.begin(), hits.end()); size_t end = 0;
+  for (auto &h : hits) {
+    size_t a = t.rfind('\n', h.first), b = t.find('\n', h.second); a = a == std::string::npos ? 0 : a + 1; if (b == std::string::npos) b = t.size();
+    if (b <= end) continue; if (a < end) a = end;
+    std::string q = t.substr(a, b - a); for (char &c : q) if ((unsigned char)c < 32) c = ' ';
+    while (!q.empty() && q[0] == ' ') q.erase(0, 1);
+    if (g.quote.size() + q.size() > 160) break;
+    g.quote += (g.quote.empty() ? "" : " ") + q; end = b;
+  }
+  return g;
+}
+
 std::string place(const std::array<char, 64> &c, bool wb) {
   std::string s;
   for (int r = 0; r < 8; r++) {
@@ -173,7 +266,7 @@ bool follow(const std::string &want) {
 void fresh(const std::string &want, const vision::Reading &r) {
   last = {}; char turn = whiteBottom ? 'w' : 'b';
   if (r.start) turn = 'w';
-  else {                            // two lit squares, one empty: whoever stands on the other just moved
+  else if (!puzzle) {                            // two lit squares, one empty: whoever stands on the other just moved
     int lit = 0, empty = 0; char on = 0;
     for (int i = 0; i < 64; i++) if (r.lit[i]) { lit++; if (r.cells[i] == '.') empty++; else on = r.cells[i]; }
     if (lit == 2 && empty == 1) turn = isupper(on) ? 'b' : 'w';
@@ -223,7 +316,8 @@ char *ps_frame(const uint8_t *px, int w, int h, int stride) {
   std::string want = place(r.cells, whiteBottom);
   if (!fen.empty() && field(fen, 0) == want) return strdup(state("same", &r).c_str());
   if (!r.start && follow(want)) return strdup(state("new", &r).c_str());
-  whiteBottom = r.start ? r.startWhiteBottom : guessWhiteBottom(r.cells);
+  // a puzzle puts the solver at the bottom, and says which side that is
+  whiteBottom = r.start ? r.startWhiteBottom : puzzle && goal.side ? goal.side == 'w' : guessWhiteBottom(r.cells);
   want = place(r.cells, whiteBottom);
   if (!fen.empty() && field(fen, 0) == want) return strdup(state("same", &r).c_str());
   if (r.start) cache.clear();
@@ -237,27 +331,27 @@ char *ps_analyze(int ms) {
   std::ostringstream s;
   if (fen.empty()) return strdup("{\"lines\":[]}");
   Pos root(fen); int legal = int(MoveList<LEGAL>(root.p).size());
-  Analysis a;
+  Analysis a; std::string pv; int pick = 0; bool exact = true;
   if (legal) {
-    auto *old = std::cout.rdbuf(&nullbuf);
-    Options["MultiPV"] = std::string("6");
-    StateListPtr states(new std::deque<StateInfo>(1));
-    Position p; p.set(fen, false, &states->back(), Threads.main());
-    Search::LimitsType lim; lim.startTime = now(); lim.movetime = legal == 1 ? 50 : ms;
-    Threads.start_thinking(p, states, lim, false);
-    Threads.main()->wait_for_search_finished();
-    std::cout.rdbuf(old);
-    auto &rm = Threads.main()->rootMoves; a.depth = Threads.main()->completedDepth;
-    std::vector<Move> moves;
-    for (size_t i = 0; i < rm.size() && i < 6; i++) {
-      Value v = rm[i].score != -VALUE_INFINITE ? rm[i].score : rm[i].previousScore;
-      if (v == -VALUE_INFINITE) continue;
-      Line l; Move m = rm[i].pv[0]; l.uci = UCI::move(m, false); l.san = san(fen, m);
-      if (std::abs(v) >= VALUE_MATE - MAX_PLY) { l.mate = (v > 0 ? VALUE_MATE - v + 1 : -VALUE_MATE - v) / 2; l.win = v > 0 ? 100 : 0; l.cp = v > 0 ? 10000 : -10000; }
-      else { l.cp = v * 100 / PawnValueEg; l.win = winChance(l.cp); }
-      a.lines.push_back(l); moves.push_back(m);
+    // anything but the best move means every legal move needs a grade
+    bool all = !puzzle && !want.empty() && want != "best";
+    int count = puzzle ? 3 : all ? 250 : 6;
+    auto rm = search(fen, legal == 1 ? 50 : all ? ms * 3 / 2 : ms, 0, count);
+    if (puzzle && goal.mate && legal > 1) {     // it says there is a mate in n, so look harder until it's there
+      int m = toLine(rm[0]).mate;
+      if (m < 1 || m > goal.mate) { auto again = search(fen, ms * 3, 0, 1); int k = toLine(again[0]).mate; if (k > 0 && (m < 1 || k < m)) rm = again; }
     }
-    for (size_t i = 0; i < a.lines.size(); i++) a.lines[i].grade = grade(fen, moves[i], a.lines[i].win, a, legal, last.capSq);
+    a.depth = Threads.main()->completedDepth;
+    std::vector<Move> moves;
+    for (auto &r : rm) { Line l = toLine(r); if (l.uci.empty()) continue; l.san = san(fen, r.pv[0]); a.lines.push_back(l); moves.push_back(r.pv[0]); }
+    int budget = 8;
+    for (size_t i = 0; i < a.lines.size(); i++) {
+      std::string g = grade(fen, moves[i], a.lines[i].win, a, legal, last.capSq);
+      if (!want.empty() && g != "forced" && g != "brilliant" && g != "great" && a.lines[0].win - a.lines[i].win <= 5 && budget-- > 0 && tricky(fen, moves[i])) g = "tricky";
+      a.lines[i].grade = g;
+    }
+    if (puzzle) pick = solution(a, moves); else pick = choose(a, exact);
+    if (!want.empty() || puzzle) { Pos q(fen); std::string f = fen; int n = 0; for (auto &r : rm) if (r.pv[0] == moves[pick]) for (Move m : r.pv) { if (n++ == 9) break; pv += (n > 1 ? " " : "") + san(f, m); q.push(m); f = q.p.fen(); } }
   }
   if (cache.size() > 64) cache.clear();
   cache[fen] = a;
@@ -273,12 +367,23 @@ char *ps_analyze(int ms) {
   bool white = field(fen, 1) == "w";
   s << "{\"fen\":\"" << fen << "\",\"mine\":" << (white == whiteBottom ? "true" : "false") << ",\"depth\":" << a.depth
     << ",\"over\":\"" << (legal ? "" : root.p.checkers() ? "checkmate" : "stalemate") << "\",\"played\":\"" << last.san
-    << "\",\"playedGrade\":\"" << playedGrade << "\",\"lines\":[";
+    << "\",\"playedGrade\":\"" << playedGrade << "\",\"pick\":" << pick << ",\"exact\":" << (exact ? "true" : "false") << ",\"pv\":\"" << pv << "\",\"lines\":[";
   for (size_t i = 0; i < a.lines.size(); i++) {
     auto &l = a.lines[i]; if (i) s << ',';
     s << "{\"uci\":\"" << l.uci << "\",\"san\":\"" << l.san << "\",\"grade\":\"" << l.grade << "\",\"cp\":" << l.cp << ",\"mate\":" << l.mate << "}";
   }
   s << "]}";
+  return out(s);
+}
+void ps_set_mode(const char *w, int p) { want = w ? w : ""; puzzle = p; if (!p) goal = {}; }
+char *ps_puzzle(const char *t) {
+  goal = readGoal(t ? t : ""); std::ostringstream s;
+  if (puzzle && goal.side && !fen.empty() && last.uci.empty()) {      // not followed from an earlier move yet, so the text decides
+    if (whiteBottom != (goal.side == 'w')) ps_flip();
+    if (!fen.empty() && field(fen, 1)[0] != goal.side) ps_swap_turn();
+  }
+  s << "{\"side\":\"" << (goal.side == 'w' ? "white" : goal.side == 'b' ? "black" : "") << "\",\"goal\":\"" << goal.name << "\",\"hint\":\""
+    << (goal.sacrifice ? "sacrifice" : goal.piece ? std::string(1, goal.piece) : "") << "\",\"quote\":\"" << goal.quote << "\"}";
   return out(s);
 }
 void ps_flip(void) {

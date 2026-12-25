@@ -8,12 +8,19 @@ everything runs on the phone: no server, no account, frames are never saved.
 
 ## windows
 
-get `puzzlesolvi.exe` from the newest "windows" [release](https://github.com/gkson-lab/puzzlesolvi/releases) and run it. it finds
-a chess board anywhere on your screen, draws the best move on top of it, and lists the others with their grades. it isn't
-code signed, so windows asks once: more info, run anyway. needs windows 10 (2004) or newer.
+get `puzzlesolvi.exe` from the newest "windows" [release](https://github.com/gkson-lab/puzzlesolvi/releases) and run it. it's an
+overlay: an arrow on the game, and a small bar that docks to the board (drag it to put it elsewhere).
 
-a screen grab is wiped from memory as soon as the board has been read, and never touches the disk. the only file it keeps is the piece shapes it has learned
-(`%LOCALAPPDATA%\\puzzlesolvi`, 200 kb at most). its own window and arrow don't show up in screen captures, or it would read its own board.
+- **move type:** best, brilliant, great, tricky, good, mistake, blunder. if there's none in the position it says so and shows the closest.
+- **speed:** fast 0.3 s, normal 1 s, deep 4 s a move. move types other than best take half as long again, since every move gets graded.
+- **puzzle mode:** reads the words around the board ("white to move", "mate in 2", the coach's bubble) with windows' own offline
+  text recognition, takes the side and the goal from them, and shows the whole solution.
+- **the … menu:** arrow on or off, board upside down, other side's turn, forget learned pieces.
+
+it isn't code signed, so windows asks once: more info, run anyway. needs windows 10 (2004) or newer.
+
+a screen grab is wiped from memory as soon as the board has been read, and never touches the disk. it only keeps your settings
+and the piece shapes it has learned (`%LOCALAPPDATA%\puzzlesolvi`, 200 kb at most). its own window and arrow don't show up in screen captures, or it would read its own board.
 
 ## install on an iphone
 
@@ -48,7 +55,7 @@ buttons for that in the app. it can't know about castling rights or en passant f
 | `Windows/` | the windows app |
 | `Widget/`, `Shared/` | the live activity |
 
-`make -j4 && python3 Tests/test_core.py` tests the core (needs node with playwright, python-chess and pillow). github
+`make -j4 && python3 Tests/test_core.py` (and `test_modes.py`, `test_desktop.py`) tests the core (needs node with playwright, python-chess and pillow). github
 actions builds the ipa on every push to main.
 
 ## license

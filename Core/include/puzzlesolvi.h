@@ -13,6 +13,11 @@ char *ps_frame(const uint8_t *rgba, int width, int height, int stride);
 char *ps_state(void);
 /// search the current position for `ms` and grade the moves.
 char *ps_analyze(int ms);
+/// which kind of move to pick: best, brilliant, great, tricky, good, mistake or blunder. adds "pick", "exact" and "pv"
+/// to ps_analyze. "" is the plain mode the phone uses. in puzzle mode the pick is always the solution.
+void ps_set_mode(const char *want, int puzzle);
+/// what the screen says about the puzzle, read by ocr. sets the side, the goal and any hint.
+char *ps_puzzle(const char *text);
 /// turn the board round when it guessed the wrong side.
 void ps_flip(void);
 /// swap whose turn it is, when it guessed wrong.
