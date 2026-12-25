@@ -22,12 +22,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: exe }
       - name: get stockfish 19
-        shell: bash
         run: |
-          gh release view sf_19 -R official-stockfish/Stockfish --json assets --jq '.assets[].name'
-          gh release download sf_19 -R official-stockfish/Stockfish -p 'stockfish-windows-x86-64*.zip' -D sf
-          unzip -q "$(ls sf/*universal*.zip sf/*avx2*.zip sf/*.zip 2>/dev/null | head -1)" -d sf/x
-          cp "$(find sf/x -name '*.exe' | head -1)" stockfish.exe; cp "$(find sf/x -iname 'copying*' | head -1)" "stockfish licence.txt"; ls -la stockfish.exe
+          gh release download sf_19 -R official-stockfish/Stockfish -p stockfish-windows-x86-64-universal.zip
+          Expand-Archive stockfish-windows-x86-64-universal.zip sf
+          Copy-Item (Get-ChildItem sf -Recurse -Filter *.exe)[0].FullName stockfish.exe
+          Copy-Item (Get-ChildItem sf -Recurse -Filter Copying*)[0].FullName "stockfish licence.txt"
+          Get-Item stockfish.exe | Select-Object Name, Length
       - name: read a coach bubble
         run: |
           .\ocr_check.exe | Tee-Object read.txt
@@ -46,5 +46,5 @@ jobs:
         shell: bash
         run: |
           files=(puzzlesolvi-windows.zip); extra=()
-          if [ "${{ job.status }}" != success ]; then files=(puzzlesolvi.exe out/*); extra=(--prerelease); fi
+          if [ "${{ job.status }}" != success ]; then files=(puzzlesolvi.exe $(ls out/* 2>/dev/null)); extra=(--prerelease); fi
           gh release create "pc-${{ github.run_number }}" "${files[@]}" "${extra[@]}" --title "puzzlesolvi for windows ${{ github.run_number }}" --notes "download puzzlesolvi-windows.zip, extract it, and double-click start.bat. windows 10 or newer."
