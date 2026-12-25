@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix && make -j4 windows
       - uses: actions/upload-artifact@v4
-        with: { name: exe, path: build/puzzlesolvi.exe }
+        with: { name: exe, path: "build/*.exe" }
   try:
     needs: build
     runs-on: windows-latest
@@ -21,9 +21,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: exe }
+      - name: read a coach bubble
+        run: |
+          .\ocr_check.exe
+          if ($LASTEXITCODE) { $g = "C:\mingw64\bin\gdb.exe"; if (Test-Path $g) { & $g -batch -ex run -ex bt -ex "info registers rip rcx" -ex "x/6i `$rip" .\ocr_check.exe }; exit 1 }
       - run: .\Windows\test\run.ps1
       - name: release
         if: always()
         shell: bash
         run: |
-          gh release create "pc-${{ github.run_number }}" puzzlesolvi.exe out/* --title "windows ${{ github.run_number }}" ${{ job.status != 'success' && '--prerelease' || '' }} --notes "one file, nothing to install. windows 10 (2004) or newer."
+          gh release create "pc-${{ github.run_number }}" puzzlesolvi.exe $(ls out/* 2>/dev/null) --title "windows ${{ github.run_number }}" ${{ job.status != 'success' && '--prerelease' || '' }} --notes "one file, nothing to install. windows 10 (2004) or newer."

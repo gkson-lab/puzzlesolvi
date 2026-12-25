@@ -15,9 +15,11 @@ WINCXX ?= x86_64-w64-mingw32-g++-posix
 WINDRES ?= x86_64-w64-mingw32-windres
 WSRC = $(wildcard Core/*.cpp Core/stockfish/*.cpp Core/stockfish/syzygy/*.cpp Windows/*.cpp)
 WOBJ = $(WSRC:%.cpp=build/win/%.o)
-windows: build/puzzlesolvi.exe
+windows: build/puzzlesolvi.exe build/ocr_check.exe
 build/puzzlesolvi.exe: $(WOBJ) build/win/app.res
 	$(WINCXX) -static -s -mwindows $^ -o $@ -lgdiplus -lgdi32 -lole32 -luuid -lshell32 -lruntimeobject
+build/ocr_check.exe: Windows/test/ocr_check.cpp Windows/ocr.cpp
+	$(WINCXX) -g -O1 -w -static $^ -o $@ -lgdiplus -lgdi32 -lole32 -lruntimeobject
 build/win/app.res: Windows/app.rc $(wildcard Windows/*.manifest)
 	@mkdir -p $(@D)
 	$(WINDRES) $< -O coff -o $@
