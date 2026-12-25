@@ -1,10 +1,5 @@
 # one sitting: the app stays open while the screen goes from puzzle to puzzle, to a blank page, to a game. every board must be found again
-$show = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', @"
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-`$f = New-Object Windows.Forms.Form; `$f.FormBorderStyle = 'None'; `$f.AutoScaleMode = 'None'; `$f.StartPosition = 'Manual'; `$f.Location = '0,0'; `$f.Size = '1024,768'; `$f.TopMost = `$true; `$f.BackgroundImageLayout = 'None'
-`$script:i = -1; `$t = New-Object Windows.Forms.Timer; `$t.Interval = 100
-`$t.Add_Tick({ `$t.Interval = 5000; `$script:i++; if (`$script:i -gt 6) { `$f.Close() } else { `$f.BackgroundImage = [Drawing.Image]::FromFile("$PWD\sit\`$(`$script:i).png"); Add-Content '$PWD\shown.txt' ([Environment]::TickCount.ToString() + ' ' + `$script:i) } }); `$t.Start(); `$f.ShowDialog()
-"@
+$show = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PWD\Windows\test\slides.ps1", "$PWD"
 $app = Start-Process .\puzzlesolvi.exe -PassThru -ArgumentList '--log', "$PWD\log.txt", 1
 Start-Sleep 48; if (-not $show.HasExited) { $show.Kill() }; $app.Kill()
 $want = Get-Content sit\want.txt; $shown = @(Get-Content shown.txt | ForEach-Object { [long]($_ -split ' ')[0] }); $log = Get-Content log.txt; $bad = 0
