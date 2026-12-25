@@ -25,6 +25,8 @@ void ps_swap_turn(void);
 /// a stronger uci engine to use, as a path to its program. 1 if it started. without one the built-in engine does it all.
 int ps_engine(const char *path);
 const char *ps_engine_name(void);
+/// the board went away. whatever comes next is read from scratch.
+void ps_lost(void);
 /// quick answers for bullet: fewer lines, no slow grading.
 void ps_set_bullet(int on);
 /// play like this rating, 100 to 3199. anything else is full strength.

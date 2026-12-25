@@ -1,5 +1,6 @@
 #include "external.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <sstream>
@@ -15,7 +16,7 @@
 
 namespace external {
 namespace {
-bool alive = false; std::string called, rest; int setCount = 0, setElo = -1;
+std::atomic<bool> alive{false}; std::string called, rest; int setCount = 0, setElo = -1;
 using Clock = std::chrono::steady_clock;
 #ifdef _WIN32
 HANDLE in = nullptr, out = nullptr, process = nullptr, job = nullptr;
@@ -77,9 +78,9 @@ bool start(const std::string &path) {
   stop(); rest.clear(); called.clear(); setCount = 0; setElo = -1;
   if (!launch(path)) return false;
   int threads = std::max(1, int(std::thread::hardware_concurrency()) - 2), hash = std::max(64, std::min(2048, memoryMb() / 8));
-  alive = put("uci\n") && wait("uciok", 15000) && put("setoption name Threads value " + std::to_string(threads) + "\nsetoption name Hash value " + std::to_string(hash) + "\nisready\n") && wait("readyok", 30000);
-  if (!alive) end();
-  return alive;
+  bool ok = put("uci\n") && wait("uciok", 15000) && put("setoption name Threads value " + std::to_string(threads) + "\nsetoption name Hash value " + std::to_string(hash) + "\nisready\n") && wait("readyok", 30000);
+  if (!ok) end();
+  alive = ok; return ok;
 }
 void stop() { if (alive) end(); alive = false; }
 bool running() { return alive; }

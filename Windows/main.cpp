@@ -71,7 +71,7 @@ Advice shown; std::atomic<bool> quit{false}, paused{false}, arrow{true}, puzzle{
 const int kSpeed[] = {300, 1000, 4000}; const wchar_t *kSpeedName[] = {L"fast", L"normal", L"deep"};
 const char *kWant[] = {"best", "brilliant", "great", "tricky", "good", "mistake", "blunder"};
 std::wstring settingsFile; bool docked = true, canArrow = true;
-std::wstring testOut; std::atomic<int> tookMs{0}; LARGE_INTEGER grabbed{};
+std::wstring testOut, logOut; std::atomic<int> tookMs{0}; std::string report = "nothing seen yet"; LARGE_INTEGER grabbed{};
 
 // ---- the solver thread ----
 void publish(const Advice &a) { { std::lock_guard<std::mutex> g(lock); shown = a; } PostMessage(win, WM_APP, 0, 0); }
@@ -89,6 +89,7 @@ void think(Advice &a) {
   }
   a.pick = atoi(text(j, "pick").c_str()); a.exact = flag(j, "exact"); a.pv = text(j, "pv");
   LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); tookMs = int((t.QuadPart - grabbed.QuadPart) * 1000 / f.QuadPart);
+  if (!logOut.empty()) if (FILE *o = _wfopen(logOut.c_str(), L"a")) { fprintf(o, "%lu %s %s %s mine %d took %d [%s] [%s]\n", GetTickCount(), a.board.c_str(), a.move() ? a.move()->san.c_str() : "-", a.move() ? a.move()->grade.c_str() : "-", a.mine, tookMs.load(), ps_engine_name(), a.goal.c_str()); fclose(o); }
   publish(a);
 }
 
@@ -119,10 +120,10 @@ void solve() {
   char path[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, brief, -1, path, MAX_PATH, nullptr, nullptr);
   ps_init((std::string(path) + "\\pieces.bin").c_str()); ps_set_desktop(1); setMode();
   wchar_t me[MAX_PATH], small[MAX_PATH]; GetModuleFileNameW(nullptr, me, MAX_PATH); std::wstring strong = std::wstring(me, wcsrchr(me, L'\\') + 1) + L"stockfish.exe";
-  if (GetShortPathNameW(strong.c_str(), small, MAX_PATH)) { char e[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, small, -1, e, MAX_PATH, nullptr, nullptr); ps_engine(e); }
+  if (GetShortPathNameW(strong.c_str(), small, MAX_PATH)) { char e[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, small, -1, e, MAX_PATH, nullptr, nullptr); std::string path = e; if (!testOut.empty()) ps_engine(e); else std::thread([path] { ps_engine(path.c_str()); }).detach(); }       // the built-in engine answers until it has loaded
 
   HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen); HBITMAP bmp = nullptr; uint32_t *bits = nullptr; int W = 0, H = 0;
-  Advice a; int misses = 0; uint64_t words = 0; DWORD lastRead = 0, lastFull = 0; bool wasPuzzle = false, still = false; uint64_t looked = 0;
+  Advice a; int misses = 0; uint64_t words = 0; DWORD lastRead = 0, lastFull = 0; bool wasPuzzle = false, still = false, lost = false; uint64_t looked = 0;
   while (!quit) {
     std::vector<std::function<void()>> jobs;
     { std::unique_lock<std::mutex> g(lock); wake.wait_for(g, std::chrono::milliseconds(a.board.empty() ? 400 : bullet ? 25 : 120), [] { return quit || !todo.empty(); }); jobs.swap(todo); }
@@ -137,16 +138,16 @@ void solve() {
       SelectObject(mem, n); if (bmp) DeleteObject(bmp); bmp = n; W = w; H = h;
     }
     // once the board is found only the board gets looked at, which is much quicker. the rest stays black
-    bool full = a.board.empty() || puzzle != wasPuzzle || (puzzle && GetTickCount() - lastFull > 1200); RECT k = {0, 0, w, h};
+    bool full = a.board.empty() || lost || puzzle != wasPuzzle || (puzzle && GetTickCount() - lastFull > 1200); RECT k = {0, 0, w, h};
     if (full) lastFull = GetTickCount(); else k = {max(0L, a.where.left - x - 4), max(0L, a.where.top - y - 4), min(LONG(w), a.where.right - x + 4), min(LONG(h), a.where.bottom - y + 4)};
-    if (k.right <= k.left || k.bottom <= k.top) { a = {}; continue; }
+    if (k.right <= k.left || k.bottom <= k.top) { a = {}; ps_lost(); continue; }
     if (!BitBlt(mem, k.left, k.top, k.right - k.left, k.bottom - k.top, screen, x + k.left, y + k.top, SRCCOPY)) continue;       // screen locked, or a uac prompt
     GdiFlush(); if (!still) QueryPerformanceCounter(&grabbed); uint64_t sum = 14695981039346656037ull;
     for (LONG r = k.top; r < k.bottom; r++) { uint32_t *q = bits + size_t(r) * w; for (LONG c = k.left; c < k.right; c++) { uint32_t p = q[c]; sum = (sum ^ p) * 1099511628211ull; q[c] = (p & 0xff00ff00) | (p >> 16 & 255) | (p & 255) << 16; } }
     auto wipe = [&] { for (LONG r = k.top; r < k.bottom; r++) SecureZeroMemory(bits + size_t(r) * w + k.left, size_t(k.right - k.left) * 4); };
     if (!full && still && sum == looked) { wipe(); continue; }          // nothing changed since the last look
     looked = sum;
-    std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status"); still = st == "same";
+    std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status"); still = st == "same"; lost = st == "noboard"; { std::lock_guard<std::mutex> g(lock); report = s; }
     size_t b = s.find("\"board\":["); float bx = 0, by = 0, bs = 0;
     if (b != std::string::npos) sscanf(s.c_str() + b + 9, "%f,%f,%f", &bx, &by, &bs);
     RECT at = {LONG(x + bx), LONG(y + by), LONG(x + bx + bs), LONG(y + by + bs)};
@@ -163,7 +164,7 @@ void solve() {
       misses = 0; bool moved = std::abs(at.left - a.where.left) > 1 || std::abs(at.top - a.where.top) > 1 || std::abs(at.right - a.where.right) > 2;
       a.status = st; if (moved) a.where = at;
       if (a.board.empty() || reworded) think(a); else if (moved) publish(a);
-    } else if (++misses == (st == "moving" ? 12 : 4) * (bullet ? 5 : 2)) { bool l = a.learned; a = {}; a.learned = l; a.status = st == "moving" ? "unclear" : st; publish(a); }
+    } else if (++misses == (st == "moving" ? 12 : 4) * (bullet ? 5 : 2)) { bool l = a.learned; a = {}; ps_lost(); a.learned = l; a.status = st == "moving" ? "unclear" : st; publish(a); }
   }
   if (bmp) DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr, screen);
 }
@@ -304,11 +305,13 @@ void menu() {
   HMENU m = CreatePopupMenu(); UINT no = now().board.empty() ? MF_GRAYED : 0;
   AppendMenuW(m, !canArrow ? MF_GRAYED : arrow ? MF_CHECKED : 0, 1, canArrow ? L"arrow on the game" : L"arrow on the game (needs windows 10 2004)"); AppendMenuW(m, docked ? MF_CHECKED : 0, 2, L"stay next to the board");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, no, 3, L"board is upside down"); AppendMenuW(m, no, 4, L"it's the other side's turn");
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr); HMENU sure = CreatePopupMenu(); AppendMenuW(sure, 0, 5, L"yes, forget them"); AppendMenuW(m, MF_POPUP, UINT_PTR(sure), L"forget learned piece sets");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr); HMENU sure = CreatePopupMenu(); AppendMenuW(sure, 0, 5, L"yes, forget them"); AppendMenuW(m, MF_POPUP, UINT_PTR(sure), L"forget learned piece sets"); AppendMenuW(m, 0, 6, L"copy what i see (for a bug report)");
   POINT p = {int((kW - 72) * dpi), int(36 * dpi)}; ClientToScreen(win, &p); SetForegroundWindow(win);
   switch (TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, win, nullptr)) {
     case 1: arrow = !arrow; remember(); break; case 2: docked = !docked; dock(now()); break;
     case 3: ask([] { ps_flip(); }); break; case 4: ask([] { ps_swap_turn(); }); break; case 5: ask([] { ps_forget_pieces(); }); break;
+    case 6: { std::string t; { std::lock_guard<std::mutex> g(lock); t = report; } t += std::string("\r\nengine ") + ps_engine_name() + ", screen " + std::to_string(GetSystemMetrics(SM_CXVIRTUALSCREEN)) + "x" + std::to_string(GetSystemMetrics(SM_CYVIRTUALSCREEN)) + ", scale " + std::to_string(dpi);
+      if (OpenClipboard(win)) { EmptyClipboard(); HGLOBAL c = GlobalAlloc(GMEM_MOVEABLE, t.size() + 1); memcpy(GlobalLock(c), t.c_str(), t.size() + 1); GlobalUnlock(c); SetClipboardData(CF_TEXT, c); CloseClipboard(); } break; }
   }
   DestroyMenu(m); refresh();
 }
@@ -356,6 +359,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
   int argc; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc); 
   wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir); std::wstring home = std::wstring(dir) + L"\\puzzlesolvi"; CreateDirectoryW(home.c_str(), nullptr); settingsFile = home + L"\\settings.ini";
   speed = max(0, min(2, number(L"speed", 1))); want = max(0, min(6, number(L"want", 0))); puzzle = number(L"puzzle", 0) != 0; arrow = number(L"arrow", 1) != 0; bullet = number(L"bullet", 0) != 0; elo = max(100, min(3200, number(L"elo", 3200)));
+  if (argc > 2 && !wcscmp(argv[1], L"--log")) { logOut = argv[2]; puzzle = argc > 3 && _wtoi(argv[3]); }
   if (argc > 2 && !wcscmp(argv[1], L"--picture")) { testOut = argv[2]; want = argc > 3 ? _wtoi(argv[3]) : 0; puzzle = argc > 4 && _wtoi(argv[4]); bullet = argc > 5 && _wtoi(argv[5]); elo = argc > 6 ? _wtoi(argv[6]) : 3200; }     // for ci
   GdiplusStartupInput in; ULONG_PTR token; GdiplusStartup(&token, &in, nullptr);
   WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(1)); wc.lpszClassName = L"puzzlesolvi"; wc.hbrBackground = CreateSolidBrush(kCanvas); RegisterClassW(&wc);
@@ -368,5 +372,5 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
   if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) if (auto f = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute")) { COLORREF edge = RGB(0x7a, 0x77, 0x82); f(win, 34, &edge, sizeof edge); }
   ShowWindow(win, show); std::thread t(solve);
   MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
-  quit = true; wake.notify_one(); t.join(); ps_engine(""); GdiplusShutdown(token); ExitProcess(0);
+  quit = true; wake.notify_one(); t.join(); GdiplusShutdown(token); ExitProcess(0);
 }

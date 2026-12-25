@@ -322,8 +322,10 @@ double patience(const std::string &want, const vision::Reading &r) {
   std::string a = expand(want), b = expand(field(fen, 0)); int gone = 0, added = 0, odd = 0;
   for (int i = 0; i < 64; i++) if (a[i] != b[i]) { if (a[i] == '.') gone++; else if (a[i] == '?') odd++; else added++; }
   if (!added && !odd) return gone == 1 ? 60 : 15;        // a piece in the hand, or a popup over part of the board
-  if (odd > 2 || (odd && added)) return 15;
-  if (gone + added + odd > 3) return 0;
+  if (added > 2 || (added && gone > 3)) return 0;          // whole new pieces about: another puzzle, another game
+  if (odd > 2) return 5;
+  if (odd) return 3;
+  if (gone + added > 3) return 0;
   int lit = 0, empty = 0; for (int i = 0; i < 64; i++) if (r.lit[i]) { lit++; empty += r.cells[i] == '.'; }
   return lit == 2 && empty == 1 && !odd && gone < 2 ? .5 : 4;   // hovering over a square it can't go to, unless the highlight says it was played
 }
@@ -371,9 +373,11 @@ void ps_init(const char *path) {
 void ps_set_desktop(int on) { reader.anywhere = on; }
 
 char *ps_frame(const uint8_t *px, int w, int h, int stride) {
-  reader.cold = fen.empty(); vision::Reading r = reader.read({px, w, h, stride});
+  vision::Reading r = reader.read({px, w, h, stride});
   if (!r.board.ok || r.pieces < 2) { pending.clear(); return strdup(state("noboard", &r).c_str()); }
   bool tracking = !fen.empty() && !r.start && !r.guessed;
+  auto settle = [&] { r.cells = r.filled; r.unknown = int(std::count(r.cells.begin(), r.cells.end(), '?')); };      // no game to check against: take the best guesses
+  if (!tracking) settle();
   if (r.unknown && !tracking) { pending.clear(); return strdup(state(r.unknown > 2 ? "unknown" : "moving", &r).c_str()); }
   std::string seen(r.cells.begin(), r.cells.end());
   if (seen != pending) { pending = seen; pendingCount = 1; }
@@ -395,9 +399,9 @@ char *ps_frame(const uint8_t *px, int w, int h, int stride) {
       if (any && !r.lit[sq] && std::chrono::duration<double>(t - oddSince).count() < 1.5) { fen = was; last = before; return strdup(state("held", &r).c_str()); }
       odd.clear(); return strdup(state("new", &r).c_str()); }
     double wait = patience(want, r); auto t = std::chrono::steady_clock::now();
-    if (odd != want) { oddSince = t; odd = want; }
-    if (std::chrono::duration<double>(t - oddSince).count() < wait || (r.unknown && wait > 0)) return strdup(state("held", &r).c_str());
-    if (r.unknown) return strdup(state("moving", &r).c_str());
+    if (odd.empty()) oddSince = t; odd = want;       // any run of looks that make no sense counts, not only identical ones
+    if (std::chrono::duration<double>(t - oddSince).count() < wait) return strdup(state("held", &r).c_str());
+    if (settle(), r.unknown) { fen.clear(); return strdup(state(r.unknown > 2 ? "unknown" : "moving", &r).c_str()); }
   }
   odd.clear();
   // a puzzle puts the solver at the bottom, and says which side that is. halfway through a game the board doesn't turn round
@@ -496,6 +500,7 @@ void ps_swap_turn(void) {
   if (fen.empty()) return; last = {};
   std::string b = field(fen, 0), f = b + (field(fen, 1) == "w" ? " b " : " w ") + rights(b) + " - 0 1"; if (legalFen(f)) fen = f;
 }
+void ps_lost(void) { fen.clear(); odd.clear(); pending.clear(); last = {}; }
 void ps_set_bullet(int on) { bullet = on; }
 void ps_set_elo(int e) { elo = e >= 100 && e < 3200 ? e : 0; }
 int ps_engine(const char *path) { external::stop(); return *path && external::start(path); }

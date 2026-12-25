@@ -17,6 +17,7 @@ using PieceSet = std::vector<Sample>;
 struct Reading {
   Board board;
   std::array<char, 64> cells;           // as seen, top-left first. '.' empty, '?' unknown
+  std::array<char, 64> filled;          // the same with a best guess in place of every '?', where it has one
   std::array<bool, 64> lit;             // highlighted (last move) squares
   int unknown = 0, pieces = 0;
   bool start = false, startWhiteBottom = true, learned = false, guessed = false;
@@ -30,7 +31,6 @@ class Reader {
   void forget();
   Reading read(const Image &im);
   size_t sets() const { return sets_.size(); }
-  bool cold = true;                     // no game being followed, so it may name a piece it isn't sure of
   bool anywhere = false;                // a desktop: the board can be any size, any place
   std::vector<PieceSet> &all() { return sets_; }
 

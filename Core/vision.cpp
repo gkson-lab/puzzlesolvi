@@ -194,10 +194,35 @@ Board sweep(const Image &im) {
   }
   return best;
 }
+// sit exactly on the lines between the squares. corners alone leave a few pixels of doubt
+void snap(const Image &im, Board &b) {
+  float s = b.size / 8, reach = std::max(2.f, s * .06f), at0[2], step[2];
+  for (int axis = 0; axis < 2; axis++) {
+    float o = axis ? b.y : b.x, other = axis ? b.x : b.y; double n = 0, k1 = 0, k2 = 0, p1 = 0, kp = 0;
+    for (int k = 1; k < 8; k++) {
+      std::vector<float> found;
+      for (int q = 0; q < 8; q++) for (float in : {.07f, .13f, .87f, .93f}) {
+        float line = o + k * s, along = other + (q + in) * s, best = 9; int where = 0; float sign = ((k + q) & 1) ? 1 : -1;
+        for (int d = -int(reach) - 1; d <= int(reach) + 1; d++) {
+          auto l = [&](float t) { return lum(axis ? at(im, along, std::floor(line) + t) : at(im, std::floor(line) + t, along)); };
+          float jump = sign * (l(d - 1) - l(d)) ; if (jump > best) { best = jump; where = d; }
+        }
+        if (best > 9) found.push_back(std::floor(line) + where);
+      }
+      if (found.size() < 8) continue;
+      float m = median(found); int agree = 0; for (float v : found) agree += std::fabs(v - m) < 1.1f; if (agree * 10 < int(found.size()) * 6) continue;
+      n++; k1 += k; k2 += k * k; p1 += m; kp += k * m;
+    }
+    double det = n * k2 - k1 * k1; if (n < 4 || det < 1) return;
+    step[axis] = float((n * kp - k1 * p1) / det); at0[axis] = float((p1 - step[axis] * k1) / n);
+  }
+  if (std::fabs(step[0] - step[1]) > s * .02f || std::fabs(step[0] - s) > s * .03f || std::fabs(at0[0] - b.x) > s * .12f || std::fabs(at0[1] - b.y) > s * .12f) return;
+  b.x = at0[0]; b.y = at0[1]; b.size = (step[0] + step[1]) * 4;
+}
 }  // namespace
 
 Board findBoard(const Image &im, const Board &hint, bool anywhere) {
-  if (hint.ok && fine(im, hint.x, hint.y, hint.size) > 1.6f) return hint;
+  if (hint.ok && fine(im, hint.x, hint.y, hint.size) > 1.5f) return hint;
   Board best; float top = .74f;
   float W = float(im.w);
   auto scan = [&](float x, float S) {
@@ -229,6 +254,7 @@ Board findBoard(const Image &im, const Board &hint, bool anywhere) {
   best.x += (slack(1, 0) - slack(-1, 0)) / 2;
   best.y += (slack(0, 1) - slack(0, -1)) / 2;
   best.ok = f > 1.55f;
+  if (best.ok) snap(im, best);
   return best;
 }
 
@@ -341,7 +367,7 @@ Reading Reader::read(const Image &im) {
         if (sets_.size() >= builtin_ + 8) sets_.erase(sets_.begin() + builtin_);
         sets_.push_back(set); out.learned = true; save();
       }
-      return out;
+      out.filled = out.cells; return out;
     }
   }
 
@@ -360,10 +386,10 @@ Reading Reader::read(const Image &im) {
   if (out.unknown || bestTotal > .15f * out.pieces) for (size_t k = 0; k < sets_.size(); k++) if (k != used_) match(k);
   used_ = best;
   std::array<char, 64> cells; cells.fill('.');
-  if (cold && out.unknown && guess(f, full, sets_, cells)) {
-    if (bestTotal > .29f * out.pieces && out.unknown * 4 > out.pieces) { out.cells = cells; out.guessed = true; }
-    else for (int i = 0; i < 64; i++) if (out.cells[i] == '?') out.cells[i] = cells[i];
-    out.unknown = 0;
+  out.filled = out.cells;
+  if (out.unknown && guess(f, full, sets_, cells)) {
+    if (bestTotal > .29f * out.pieces && out.unknown * 4 > out.pieces) { out.filled = cells; out.guessed = true; }
+    else for (int i = 0; i < 64; i++) if (out.cells[i] == '?') out.filled[i] = cells[i];
   }
   return out;
 }
