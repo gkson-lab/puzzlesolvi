@@ -27,3 +27,5 @@ if ($said.elo -notmatch ' at .*overlay 1') { throw 'no move at 300' }
 if (Get-Process stockfish -ErrorAction SilentlyContinue) { throw 'left stockfish running' }
 if ($left.Sum -gt 300000) { throw 'leaves too much on disk' }
 if ($m2 - $m1 -gt 30MB) { throw 'memory grows' }
+# the bar as it looked, for reading out of the log
+foreach ($n in 'elo', 'bullet') { Write-Output "picture $n $([Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\out\$n.png")))" }
