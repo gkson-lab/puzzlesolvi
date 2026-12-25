@@ -23,8 +23,8 @@ jobs:
         with: { name: exe }
       - name: read a coach bubble
         run: |
-          .\ocr_check.exe
-          if ($LASTEXITCODE) { $g = "C:\mingw64\bin\gdb.exe"; if (Test-Path $g) { & $g -batch -ex run -ex bt -ex "info registers rip rcx" -ex "x/6i `$rip" .\ocr_check.exe }; exit 1 }
+          .\ocr_check.exe | Tee-Object read.txt
+          if ($LASTEXITCODE -or -not (Select-String -Quiet "checkmate in 2" read.txt)) { throw "didn't read it" }
       - run: .\Windows\test\run.ps1
       - name: release
         if: always()

@@ -9,7 +9,8 @@
 #include <winstring.h>
 #include "ocr.h"
 
-namespace {
+// not in an unnamed namespace: the compiler would conclude that nothing implements these, and drop the calls
+namespace winrt_abi {
 struct Vector : IInspectable { virtual HRESULT STDMETHODCALLTYPE GetAt(UINT32, IInspectable **) = 0; virtual HRESULT STDMETHODCALLTYPE get_Size(UINT32 *) = 0; };
 struct Line : IInspectable { virtual HRESULT STDMETHODCALLTYPE get_Words(void **) = 0; virtual HRESULT STDMETHODCALLTYPE get_Text(HSTRING *) = 0; };
 struct Result : IInspectable { virtual HRESULT STDMETHODCALLTYPE get_Lines(Vector **) = 0; };
@@ -28,6 +29,10 @@ struct BufferStatics : IInspectable {
   virtual HRESULT STDMETHODCALLTYPE Compare(void *, void *, boolean *) = 0; virtual HRESULT STDMETHODCALLTYPE GenerateRandom(UINT32, void **) = 0; virtual HRESULT STDMETHODCALLTYPE GenerateRandomNumber(UINT32 *) = 0;
   virtual HRESULT STDMETHODCALLTYPE CreateFromByteArray(UINT32, BYTE *, IUnknown **) = 0;
 };
+}  // namespace winrt_abi
+using namespace winrt_abi;
+
+namespace {
 const IID kEngine = {0x5bffa85a, 0x3384, 0x3540, {0x99, 0x40, 0x69, 0x91, 0x20, 0xd4, 0x28, 0xa8}};
 const IID kBitmap = {0xdf0385db, 0x672f, 0x4a9d, {0x80, 0x6e, 0xc2, 0x44, 0x2f, 0x34, 0x3e, 0x86}};
 const IID kBuffer = {0x320b7e22, 0x3cb0, 0x4cdf, {0x86, 0x63, 0x1d, 0x28, 0x91, 0x00, 0x65, 0xeb}};
