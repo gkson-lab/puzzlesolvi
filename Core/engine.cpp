@@ -283,7 +283,7 @@ std::string state(const char *status, const vision::Reading *r) {
   std::ostringstream s;
   s << "{\"status\":\"" << status << "\",\"fen\":\"" << fen << "\",\"whiteBottom\":" << (whiteBottom ? "true" : "false")
     << ",\"mine\":" << (!fen.empty() && (field(fen, 1) == "w") == whiteBottom ? "true" : "false")
-    << ",\"learned\":" << (r && r->learned ? "true" : "false") << ",\"unknown\":" << (r ? r->unknown : 0)
+    << ",\"learned\":" << (r && r->learned ? "true" : "false") << ",\"guessed\":" << (r && r->guessed ? "true" : "false") << ",\"unknown\":" << (r ? r->unknown : 0)
     << ",\"lastMove\":\"" << last.uci << "\"";
   if (r && r->board.ok) s << ",\"board\":[" << r->board.x << "," << r->board.y << "," << r->board.size << "]";
   s << "}";
@@ -322,7 +322,7 @@ char *ps_frame(const uint8_t *px, int w, int h, int stride) {
   if (!fen.empty() && field(fen, 0) == want) return strdup(state("same", &r).c_str());
   if (r.start) cache.clear();
   fresh(want, r);
-  return strdup(state(fen.empty() ? "moving" : "new", &r).c_str());
+  return strdup(state(!fen.empty() ? "new" : r.guessed ? "unknown" : "moving", &r).c_str());      // named the pieces, but no position looks like that
 }
 
 char *ps_state(void) { return strdup(state("same", nullptr).c_str()); }

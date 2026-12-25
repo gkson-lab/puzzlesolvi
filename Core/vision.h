@@ -10,7 +10,7 @@ constexpr int N = 20;  // feature grid per square
 
 struct Image { const uint8_t *px; int w, h, stride; };
 struct Board { float x = 0, y = 0, size = 0; bool ok = false; };
-struct Feature { std::array<uint8_t, N * N> mask, lum; float fill = 0; };
+struct Feature { std::array<uint8_t, N * N> mask, lum; float fill = 0, under = 0; };
 struct Sample { char piece; Feature f; };
 using PieceSet = std::vector<Sample>;
 
@@ -19,7 +19,7 @@ struct Reading {
   std::array<char, 64> cells;           // as seen, top-left first. '.' empty, '?' unknown
   std::array<bool, 64> lit;             // highlighted (last move) squares
   int unknown = 0, pieces = 0;
-  bool start = false, startWhiteBottom = true, learned = false;
+  bool start = false, startWhiteBottom = true, learned = false, guessed = false;
 };
 
 class Reader {
@@ -35,7 +35,7 @@ class Reader {
  private:
   std::string path_;
   std::vector<PieceSet> sets_;          // sets_[0..builtin_) ship with the app
-  size_t builtin_ = 0;
+  size_t builtin_ = 0, used_ = 0;      // used_: the set that matched last, tried first
   Board last_;
 };
 

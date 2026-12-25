@@ -5,6 +5,7 @@ const T = {
   blue: ['#dee3e6', '#8ca2ad', '#ffffff', 10, 240], grey: ['#dcd8cf', '#65707f', '#0b0b0d', 24, 300],
 };
 const art = {}; for (const f of fs.readdirSync(path.join(__dirname, 'pieces'))) if (f.endsWith('.svg')) art[f[0] + f[1]] = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(__dirname, 'pieces', f)).toString('base64');
+const uri = f => { const e = f.split('.').pop(); return art[f] = art[f] || `data:image/${e === 'svg' ? 'svg+xml' : e};base64,` + fs.readFileSync(f).toString('base64'); };
 const glyph = { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟' };
 const page = j => {
   const [l, d, bg, m, top] = T[j.theme], s = (402 - 2 * m) / 8; let h = '';
@@ -17,7 +18,7 @@ const page = j => {
     if (r === 7) x += `<b style="position:absolute;right:2px;bottom:1px;font:600 10px sans-serif;color:${dark ? l : d}">${'abcdefgh'[C]}</b>`;
     if (p !== '.') { const w = p === p.toUpperCase(), P = p.toUpperCase();
       x += j.set === 'glyph' ? `<span style="position:absolute;inset:0;font:${s * .86}px/${s}px 'DejaVu Sans';text-align:center;color:${w ? '#f8f8f8' : '#4b4847'};-webkit-text-stroke:.8px ${w ? '#777' : '#222'}">${glyph[P]}</span>`
-        : `<img style="position:absolute;inset:0;width:100%;height:100%" src="${art[(w ? 'w' : 'b') + P]}">`; }
+        : `<img style="position:absolute;inset:0;width:100%;height:100%" src="${j.art ? uri(j.art[(w ? 'w' : 'b') + p.toLowerCase()]) : art[(w ? 'w' : 'b') + P]}">`; }
     if ((j.dots || []).includes(sq)) x += `<i style="position:absolute;left:34%;top:34%;width:32%;height:32%;border-radius:50%;background:rgba(0,0,0,.18)"></i>`;
     h += `<div style="position:absolute;left:${m + c * s}px;top:${top + r * s}px;width:${s}px;height:${s}px;background:${dark ? d : l}">${x}</div>`;
   }

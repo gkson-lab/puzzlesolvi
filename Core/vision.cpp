@@ -92,6 +92,7 @@ Feature feature(const Image &im, const Board &b, int row, int col, RGB &bg) {
         for (int x = std::max(0, c - 1); x <= std::min(N - 1, c + 1); x++) { float k = (y == r ? 2 : 1) * (x == c ? 2 : 1), q = mm[y * N + x]; m += k * q; l += k * q * ll[y * N + x]; w += k; }
       f.mask[r * N + c] = uint8_t(m / w * 255); f.lum[r * N + c] = m > 0 ? uint8_t(l / m) : 0;
     }
+  f.under = lum(bg);
   f.fill = outside ? fill / cells : 0;     // a legal-move dot never leaves the middle
   return f;
 }
@@ -118,6 +119,42 @@ float inkLum(const Feature &f) {
   return a / b;
 }
 const char *kBack = "rnbqkbnr";
+
+// a piece as a filled outline, so sets drawn in different styles can be compared
+struct Shape { std::array<float, N * N> in; float lum = 0; int top = N, bottom = -1, left = N, right = -1; };
+Shape outline(const Feature &f) {
+  Shape s; std::array<uint8_t, N * N> out{}; std::vector<int> todo;
+  auto visit = [&](int r, int c) { int i = r * N + c; if (r >= 0 && c >= 0 && r < N && c < N && !out[i] && f.mask[i] < 80) { out[i] = 1; todo.push_back(i); } };
+  for (int k = 0; k < N; k++) { visit(0, k); visit(N - 1, k); visit(k, 0); visit(k, N - 1); }
+  while (!todo.empty()) { int i = todo.back(); todo.pop_back(); visit(i / N - 1, i % N); visit(i / N + 1, i % N); visit(i / N, i % N - 1); visit(i / N, i % N + 1); }
+  float l = 0; int n = 0;
+  for (int i = 0; i < N * N; i++) {
+    s.in[i] = out[i] ? f.mask[i] / 255.f : 1; if (out[i]) continue;
+    int r = i / N, c = i % N; s.top = std::min(s.top, r); s.bottom = std::max(s.bottom, r); s.left = std::min(s.left, c); s.right = std::max(s.right, c);
+    if (r > 0 && c > 0 && r < N - 1 && c < N - 1 && !out[i - 1] && !out[i + 1] && !out[i - N] && !out[i + N]) { float m = f.mask[i] / 255.f; l += f.lum[i] ? f.lum[i] * m + (1 - m) * f.under : f.under; n++; }
+  }
+  s.lum = n ? l / n : f.under; return s;
+}
+// every set at one height, pieces standing on the same line, so a pawn stays smaller than a king
+Shape level(const Shape &s, float tall) {
+  Shape o; o.lum = s.lum; float k = tall / 17, mid = (s.left + s.right) / 2.f;
+  for (int r = 0; r < N; r++) for (int c = 0; c < N; c++) {
+    float y = s.bottom - (N - 2 - r) * k, x = mid + (c - (N - 1) / 2.f) * k; int yi = int(std::floor(y)), xi = int(std::floor(x)); float v = 0;
+    for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) if (yi + a >= 0 && yi + a < N && xi + b >= 0 && xi + b < N) v += s.in[(yi + a) * N + xi + b] * (a ? y - yi : 1 - y + yi) * (b ? x - xi : 1 - x + xi);
+    o.in[r * N + c] = v;
+  }
+  return o;
+}
+float apart(const Shape &a, const Shape &b) {
+  float best = 9;
+  for (int dx = -1; dx <= 1; dx++) {
+    float num = 0, den = 1;
+    for (int r = 0; r < N; r++) for (int c = 1; c < N - 1; c++) { float p = a.in[r * N + c], q = b.in[r * N + c + dx]; num += std::fabs(p - q); den += std::max(p, q); }
+    best = std::min(best, num / den);
+  }
+  return best;
+}
+float tallest(const std::vector<Shape> &v) { float t = 1; for (auto &s : v) t = std::max(t, float(s.bottom - s.top + 1)); return t; }
 
 // every place and size on a big screen. each level halves the picture, so boards are always 160 to 320 px in the search
 Board sweep(const Image &im) {
@@ -195,6 +232,45 @@ Board findBoard(const Image &im, const Board &hint, bool anywhere) {
   return best;
 }
 
+// pieces of a set nobody has shown it: names them by outline, helped by what a chess position must look like
+static bool guess(const std::array<Feature, 64> &f, const std::array<bool, 64> &full, const std::vector<PieceSet> &sets, std::array<char, 64> &cells) {
+  static const char types[] = "kqrbnp";
+  static size_t known = 0; static std::vector<std::pair<int, Shape>> refs;
+  if (known != sets.size()) {
+    known = sets.size(); refs.clear();
+    for (auto &set : sets) { std::vector<Shape> v; for (auto &q : set) v.push_back(outline(q.f)); float t = tallest(v); for (size_t i = 0; i < v.size(); i++) refs.push_back({int(strchr(types, set[i].piece | 32) - types), level(v[i], t)}); }
+  }
+  std::vector<int> at; std::vector<Shape> v;
+  for (int i = 0; i < 64; i++) if (full[i]) { at.push_back(i); v.push_back(outline(f[i])); }
+  size_t n = v.size(); if (n < 3 || n > 32) return false;
+  float t = tallest(v); for (auto &s : v) s = level(s, t);
+  // the two colours are the two ends of the biggest jump in brightness
+  std::vector<float> l; for (auto &s : v) l.push_back(s.lum); std::sort(l.begin(), l.end());
+  float gap = 0, cut = 0; for (size_t i = 1; i < n; i++) if (l[i] - l[i - 1] > gap) { gap = l[i] - l[i - 1]; cut = (l[i] + l[i - 1]) / 2; }
+  if (gap < 18) return false;
+  std::vector<std::array<float, 6>> own(n), cost(n);
+  for (size_t i = 0; i < n; i++) { own[i].fill(9); for (auto &r : refs) own[i][r.first] = std::min(own[i][r.first], apart(v[i], r.second)); }
+  // twins on the board must be the same piece, so they vote together
+  for (size_t i = 0; i < n; i++) {
+    cost[i].fill(0); float w = 0; int many = 0;
+    for (size_t j = 0; j < n; j++) if (i == j || apart(v[i], v[j]) < .07f) { w++; many += (v[i].lum > cut) == (v[j].lum > cut); for (int k = 0; k < 6; k++) cost[i][k] += own[j][k]; }
+    for (float &c : cost[i]) c /= w;
+    if (many > 2) for (int k = 0; k < 5; k++) cost[i][k] += .15f;      // three alike are pawns, whatever they look like
+    if (at[i] < 8 || at[i] > 55) cost[i][5] = 9;
+  }
+  float total = 0;
+  for (int white = 0; white < 2; white++) {
+    int king = -1; float top = -99;
+    for (size_t i = 0; i < n; i++) if ((v[i].lum > cut) == bool(white)) { float edge = *std::min_element(cost[i].begin() + 1, cost[i].end()) - cost[i][0]; if (edge > top) { top = edge; king = int(i); } }
+    if (king < 0) return false;
+    for (size_t i = 0; i < n; i++) if ((v[i].lum > cut) == bool(white)) {
+      int k = int(i) == king ? 0 : int(std::min_element(cost[i].begin() + 1, cost[i].end()) - cost[i].begin());
+      total += std::min(1.f, cost[i][k]); cells[at[i]] = char(types[k] - (white ? 32 : 0));
+    }
+  }
+  return total / n < .3f;
+}
+
 Reading Reader::read(const Image &im) {
   Reading out;
   out.cells.fill('.'); out.lit.fill(false);
@@ -251,17 +327,22 @@ Reading Reader::read(const Image &im) {
     }
   }
 
-  float bestTotal = 1e9;
-  for (auto &s : sets_) {
+  float bestTotal = 1e9; size_t best = 0;
+  auto match = [&](size_t k) {
     float total = 0; int unknown = 0; std::array<char, 64> cells; cells.fill('.');
     for (int i = 0; i < 64; i++) if (full[i]) {
       float d = 9; char p = '?';
-      for (auto &q : s) { float t = compare(f[i], q.f); if (t < d) { d = t; p = q.piece; } }
+      for (auto &q : sets_[k]) { float t = compare(f[i], q.f); if (t < d) { d = t; p = q.piece; } }
       if (d > .42f) { p = '?'; unknown++; }
       cells[i] = p; total += std::min(d, 1.f);
     }
-    if (total < bestTotal) { bestTotal = total; out.cells = cells; out.unknown = unknown; }
-  }
+    if (total < bestTotal) { bestTotal = total; best = k; out.cells = cells; out.unknown = unknown; }
+  };
+  if (used_ < sets_.size()) match(used_);
+  if (out.unknown || bestTotal > .15f * out.pieces) for (size_t k = 0; k < sets_.size(); k++) if (k != used_) match(k);
+  used_ = best;
+  std::array<char, 64> cells; cells.fill('.');
+  if ((out.unknown || bestTotal > .26f * out.pieces) && guess(f, full, sets_, cells)) { out.cells = cells; out.unknown = 0; out.guessed = true; }
   return out;
 }
 
@@ -295,5 +376,5 @@ void Reader::save() const {
   }
   fclose(fp);
 }
-void Reader::forget() { sets_.resize(builtin_); save(); }
+void Reader::forget() { sets_.resize(builtin_); used_ = 0; save(); }
 }

@@ -8,7 +8,7 @@ everything runs on the phone: no server, no account, frames are never saved.
 
 ## windows
 
-get `puzzlesolvi.exe` from the newest "windows" [release](https://github.com/gkson-lab/puzzlesolvi/releases) and run it. it's an
+get `puzzlesolvi-windows.zip` from the newest windows [release](https://github.com/gkson-lab/puzzlesolvi/releases), extract it, and run `start.bat`. it's an
 overlay: an arrow on the game, and a small bar that docks to the board (drag it to put it elsewhere).
 
 - **move type:** best, brilliant, great, tricky, good, mistake, blunder. if there's none in the position it says so and shows the closest.
@@ -37,7 +37,7 @@ your apple id. with a free apple id the app has to be re-signed every 7 days.
 ## use
 
 1. open puzzlesolvi, press **start watching**, then start broadcast.
-2. go to your chess app. first time with a new piece set, open a new game once from the starting position so it can
+2. go to your chess app. if it says it can't read the pieces, open a new game once from the starting position so it can
    learn what the pieces look like. the lichess default set is built in.
 3. play. the move shows up in the island, and pops out when it's your turn.
 

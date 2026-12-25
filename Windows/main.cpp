@@ -31,7 +31,7 @@ struct Advice {
   std::string status = "noboard", board, played, playedGrade, over;
   bool whiteBottom = true, mine = false, thinking = false, learned = false;
   std::vector<Move> moves; RECT where{};
-  int pick = 0; bool exact = true; std::string pv, goal, hint, quote;
+  int pick = 0; bool exact = true, guessed = false; std::string pv, goal, hint, quote;
   const Move *move() const { return pick < int(moves.size()) ? &moves[pick] : nullptr; }
 };
 
@@ -70,7 +70,7 @@ std::mutex lock; std::condition_variable wake; std::vector<std::function<void()>
 Advice shown; std::atomic<bool> quit{false}, paused{false}, arrow{true}, puzzle{false}; std::atomic<int> speed{1}, want{0};
 const int kSpeed[] = {300, 1000, 4000}; const wchar_t *kSpeedName[] = {L"fast", L"normal", L"deep"};
 const char *kWant[] = {"best", "brilliant", "great", "tricky", "good", "mistake", "blunder"};
-std::wstring settingsFile; bool docked = true;
+std::wstring settingsFile; bool docked = true, canArrow = true;
 std::wstring testOut;
 
 // ---- the solver thread ----
@@ -146,12 +146,13 @@ void solve() {
     if (puzzle && (fresh || (st == "same" && GetTickCount() - lastRead > 1200))) { reworded = readPuzzle(a, bits, w, h, x, y, words); lastRead = GetTickCount(); }
     SecureZeroMemory(bits, size_t(w) * h * 4);         // read, so gone. a grab never outlives the read, or touches the disk
     if (flag(s, "learned")) a.learned = true;
+    if (fresh || st == "same") a.guessed = flag(s, "guessed");
     if (st == "new") { misses = 0; a.status = st; think(a); }
     else if (st == "same") {
       misses = 0; bool moved = std::abs(at.left - a.where.left) > 1 || std::abs(at.top - a.where.top) > 1 || std::abs(at.right - a.where.right) > 2;
       a.status = st; if (moved) a.where = at;
       if (a.board.empty() || reworded) think(a); else if (moved) publish(a);
-    } else if (st != "moving" && ++misses == 4) { bool l = a.learned; a = {}; a.learned = l; a.status = st; publish(a); }
+    } else if (++misses == (st == "moving" ? 12 : 4)) { bool l = a.learned; a = {}; a.learned = l; a.status = st == "moving" ? "unclear" : st; publish(a); }
   }
   if (bmp) DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr, screen);
 }
@@ -206,7 +207,8 @@ void paint(Graphics &g, const Advice &a) {
   SolidBrush bg(rgb(kDark)); g.FillRectangle(&bg, 0, 0, kW, kH);
   const Move *m = a.move(); std::wstring head, under;
   if (paused) head = L"paused";
-  else if (a.status == "unknown") { head = L"new piece set"; under = L"start a new game once so i can learn these pieces."; }
+  else if (a.status == "unknown") { head = L"can't read these pieces"; under = L"start a new game once and i'll learn them, or switch the piece theme to neo."; }
+  else if (a.status == "unclear") { head = L"can't see the whole board"; under = L"something may be covering it. close any popup over the board."; }
   else if (a.board.empty()) { head = a.thinking ? L"thinking" : L"looking for a board"; if (!a.thinking) under = L"open a chess puzzle or a game against a bot."; }
   else if (!a.over.empty()) head = wide(a.over);
   else if (a.thinking) head = a.goal.empty() ? L"thinking" : L"solving: " + wide(a.goal);
@@ -223,6 +225,7 @@ void paint(Graphics &g, const Advice &a) {
     badge(g, a.playedGrade, 14, 10, 28); label(g, wide(a.played), 50, 8, 130, 24, kText, true, StringAlignmentNear, L"Segoe UI", 32);
     label(g, L"you played: " + wide(a.playedGrade), 176, 8, 180, 14, gradeOf(a.playedGrade).color, false, StringAlignmentNear, L"Segoe UI", 32); under = L"waiting for the bot.";
   } else { head = L"bot's move"; under = L"wrong? the \u2026 menu can swap sides."; }
+  if (head.empty() && a.guessed) under = L"new pieces to me, so check it. " + under;
   if (!head.empty()) label(g, head, 14, 8, 300, 20, kText, true, StringAlignmentNear, L"Segoe UI", 32);
   { Font f(L"Segoe UI", 13, FontStyleRegular, UnitPixel); SolidBrush b(rgb(kMuted)); StringFormat sf; sf.SetTrimming(StringTrimmingEllipsisWord); g.DrawString(under.c_str(), -1, &f, RectF(12, 41, kW - 24, 36), &sf, &b); }
   for (auto &c : chips()) {
@@ -243,7 +246,7 @@ void dock(const Advice &a) {
 
 void drawOverlay(const Advice &a) {
   int S = a.where.right - a.where.left; const Move *m = a.move();
-  if (!arrow || paused || a.thinking || !a.mine || !m || a.board.empty() || S < 50) { ShowWindow(overlay, SW_HIDE); return; }
+  if (!arrow || !canArrow || paused || a.thinking || !a.mine || !m || a.board.empty() || S < 50) { ShowWindow(overlay, SW_HIDE); return; }
   Bitmap b(S, S, PixelFormat32bppPARGB);
   { Graphics g(&b); g.SetSmoothingMode(SmoothingModeAntiAlias); float s = S / 8.f;
     std::vector<const Move *> draw{m}; if (!puzzle && !want) for (auto &o : a.moves) if (&o != m && draw.size() < 2 && (o.grade == "brilliant" || o.grade == "great" || o.grade == "tricky")) draw.push_back(&o);
@@ -279,7 +282,7 @@ void remember() {
 int hit(POINT p) { for (auto &c : chips()) if (c.r.Contains(p.x / dpi, p.y / dpi)) return c.id; return None; }
 void menu() {
   HMENU m = CreatePopupMenu(); UINT no = now().board.empty() ? MF_GRAYED : 0;
-  AppendMenuW(m, arrow ? MF_CHECKED : 0, 1, L"arrow on the game"); AppendMenuW(m, docked ? MF_CHECKED : 0, 2, L"stay next to the board");
+  AppendMenuW(m, !canArrow ? MF_GRAYED : arrow ? MF_CHECKED : 0, 1, canArrow ? L"arrow on the game" : L"arrow on the game (needs windows 10 2004)"); AppendMenuW(m, docked ? MF_CHECKED : 0, 2, L"stay next to the board");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, no, 3, L"board is upside down"); AppendMenuW(m, no, 4, L"it's the other side's turn");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr); HMENU sure = CreatePopupMenu(); AppendMenuW(sure, 0, 5, L"yes, forget them"); AppendMenuW(m, MF_POPUP, UINT_PTR(sure), L"forget learned piece sets");
   POINT p = {int((kW - 72) * dpi), int(36 * dpi)}; ClientToScreen(win, &p); SetForegroundWindow(win);
@@ -305,7 +308,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_TIMER: KillTimer(h, w); if (w == 9) DestroyWindow(h); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT p; HDC d = BeginPaint(h, &p); RECT r; GetClientRect(h, &r); Bitmap b(max(1L, r.right), max(1L, r.bottom));
-      { Graphics g(&b); paint(g, now()); } Graphics(d).DrawImage(&b, 0, 0); EndPaint(h, &p); return 0; }
+      { Graphics g(&b); paint(g, now()); } Graphics(d).DrawImage(&b, Rect(0, 0, b.GetWidth(), b.GetHeight()), 0, 0, b.GetWidth(), b.GetHeight(), UnitPixel); EndPaint(h, &p); return 0; }
     case WM_NCHITTEST: { POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); return hit(p) ? HTCLIENT : HTCAPTION; }   // drag it by any empty part
     case WM_NCLBUTTONDBLCLK: return 0;
     case WM_NCRBUTTONUP: case WM_RBUTTONUP: menu(); return 0;
@@ -321,7 +324,12 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 }  // namespace
 
+LONG WINAPI crashed(EXCEPTION_POINTERS *e) {
+  wchar_t b[200]; swprintf(b, 200, L"puzzlesolvi stopped working. error %08lx at %llx. start it again, and send this text if it keeps happening.", e->ExceptionRecord->ExceptionCode, (unsigned long long)((char *)e->ExceptionRecord->ExceptionAddress - (char *)GetModuleHandleW(nullptr)));
+  if (testOut.empty()) MessageBoxW(nullptr, b, L"puzzlesolvi", MB_ICONERROR | MB_TOPMOST); return EXCEPTION_EXECUTE_HANDLER;
+}
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
+  SetUnhandledExceptionFilter(crashed);
   int argc; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc); 
   wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir); std::wstring home = std::wstring(dir) + L"\\puzzlesolvi"; CreateDirectoryW(home.c_str(), nullptr); settingsFile = home + L"\\settings.ini";
   speed = max(0, min(2, number(L"speed", 1))); want = max(0, min(6, number(L"want", 0))); puzzle = number(L"puzzle", 0) != 0; arrow = number(L"arrow", 1) != 0;
@@ -330,12 +338,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
   WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(1)); wc.lpszClassName = L"puzzlesolvi"; wc.hbrBackground = CreateSolidBrush(kCanvas); RegisterClassW(&wc);
   WNDCLASSW ov{}; ov.lpfnWndProc = DefWindowProcW; ov.hInstance = inst; ov.lpszClassName = L"puzzlesolvi-arrow"; RegisterClassW(&ov);
   dpi = GetDpiForSystem() / 96.f; int w = int(kW * dpi), h = int(kH * dpi); RECT area; SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
-  win = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"puzzlesolvi", L"puzzlesolvi", WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, area.right - w - 16, area.bottom - h - 16, w, h, nullptr, nullptr, inst, nullptr);
+  win = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"puzzlesolvi", L"puzzlesolvi", WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, (area.left + area.right - w) / 2, area.bottom - h - 24, w, h, nullptr, nullptr, inst, nullptr);
   overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"puzzlesolvi-arrow", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
-  // the app must not read its own board or arrow, so both windows stay out of screen captures
-  if (!SetWindowDisplayAffinity(win, WDA_EXCLUDEFROMCAPTURE) || !SetWindowDisplayAffinity(overlay, WDA_EXCLUDEFROMCAPTURE)) {
-    MessageBoxW(nullptr, L"this needs windows 10 version 2004 or newer.", L"puzzlesolvi", MB_OK); return 1;
-  }
+  // the app must not read its own arrow, so both windows stay out of screen captures. where windows can't do that, there's no arrow
+  canArrow = SetWindowDisplayAffinity(win, WDA_EXCLUDEFROMCAPTURE) && SetWindowDisplayAffinity(overlay, WDA_EXCLUDEFROMCAPTURE);
   if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) if (auto f = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute")) { COLORREF edge = RGB(0x7a, 0x77, 0x82); f(win, 34, &edge, sizeof edge); }
   ShowWindow(win, show); std::thread t(solve);
   MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }

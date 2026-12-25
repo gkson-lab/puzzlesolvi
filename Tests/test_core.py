@@ -46,12 +46,12 @@ for j, (c, st) in zip(jobs, seen):
     if j['last'] and len(got) > 1 : lit += 1; turned += got[1] == want[1]
 print(f'positions {len(jobs)}, right way up unaided {placed}, turn read from the highlight {turned}/{lit}')
 
-# 2. an unseen piece set: refuses to guess, learns it from one opening position, remembers it
+# 2. an unseen piece set: says so if it isn't sure, learns it from one opening position, remembers it
 b = chess.Board(); game = [dict(fen=b.fen(), bottom='b', theme='green', set='glyph')]
 for m in 'e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6 Bg5 e6 f4 Be7 Qf3 Qc7 O-O-O Nbd7'.split():
     mv = b.push_san(m); game.append(dict(fen=b.fen(), bottom='b', theme='green', set='glyph', last=[chess.square_name(mv.from_square), chess.square_name(mv.to_square)]))
 render(game); sets = f'{tmp}/sets.bin'
-c = Core(f'{tmp}/none.bin'); r = c.see(game[9]); check('unknown pieces are not guessed', r['status'] == 'unknown', r)
+c = Core(f'{tmp}/none.bin'); r = c.see(game[9]); check('says when it does not know the pieces', r['status'] == 'unknown' or r['guessed'], r)
 c = Core(sets); r = c.ask(f"590 1283 {game[0]['raw']}"); check('learns from the opening position', r['learned'] and not r['whiteBottom'], r)
 for i in range(1, len(game)):
     r = c.see(game[i]); check(f'game move {i}', r['fen'].split()[:3] == game[i]['fen'].split()[:3], f"{r} {game[i]['fen']}")

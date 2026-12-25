@@ -9,9 +9,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix && make -j4 windows
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix && make -j4 windows && pip install -q --break-system-packages pillow && python3 Tests/make_screen.py
       - uses: actions/upload-artifact@v4
-        with: { name: exe, path: "build/*.exe" }
+        with: { name: exe, path: "build/*.*" }
   try:
     needs: build
     runs-on: windows-latest
@@ -26,14 +26,18 @@ jobs:
           .\ocr_check.exe | Tee-Object read.txt
           if ($LASTEXITCODE -or -not (Select-String -Quiet "checkmate in 2" read.txt)) { throw "didn't read it" }
       - run: .\Windows\test\run.ps1
-      - name: start.bat starts it, once
+      - name: the zip works as a person would use it
         run: |
-          Copy-Item Windows\start.bat .; cmd /c start.bat; Start-Sleep 3; cmd /c start.bat
+          New-Item -ItemType Directory puzzlesolvi | Out-Null; Copy-Item puzzlesolvi.exe, Windows\start.bat, "Windows\read me.txt" puzzlesolvi
+          Compress-Archive puzzlesolvi puzzlesolvi-windows.zip; Expand-Archive puzzlesolvi-windows.zip tried
+          cmd /c tried\puzzlesolvi\start.bat; $a = $LASTEXITCODE; cmd /c tried\puzzlesolvi\start.bat; $b = $LASTEXITCODE
           $n = @(Get-Process puzzlesolvi -ErrorAction SilentlyContinue).Count; Stop-Process -Name puzzlesolvi -ErrorAction SilentlyContinue
-          Write-Output "said: $n running"; if ($n -ne 1) { throw "wrong number running" }
+          Write-Output "said: $n running, start.bat gave $a then $b"; if ($n -ne 1 -or $a -or $b) { throw "start.bat is wrong" }
           exit 0
       - name: release
         if: always()
         shell: bash
         run: |
-          gh release create "pc-${{ github.run_number }}" puzzlesolvi.exe Windows/start.bat ${{ job.status != 'success' && '$(ls out/* 2>/dev/null)' || '' }} --title "windows ${{ github.run_number }}" ${{ job.status != 'success' && '--prerelease' || '' }} --notes "one file, nothing to install. windows 10 (2004) or newer."
+          files=(puzzlesolvi-windows.zip); extra=()
+          if [ "${{ job.status }}" != success ]; then files=(puzzlesolvi.exe out/*); extra=(--prerelease); fi
+          gh release create "pc-${{ github.run_number }}" "${files[@]}" "${extra[@]}" --title "puzzlesolvi for windows ${{ github.run_number }}" --notes "download puzzlesolvi-windows.zip, extract it, and double-click start.bat. windows 10 or newer."

@@ -4,7 +4,7 @@ New-Item -ItemType Directory -Force out | Out-Null
 $show = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', @"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 `$f = New-Object Windows.Forms.Form; `$f.FormBorderStyle = 'None'; `$f.AutoScaleMode = 'None'; `$f.StartPosition = 'Manual'; `$f.Location = '0,0'; `$f.Size = '1024,768'; `$f.TopMost = `$true
-`$f.BackgroundImage = [Drawing.Image]::FromFile('$PWD\Windows\test\screen.png'); `$f.BackgroundImageLayout = 'None'; `$f.ShowDialog()
+`$f.BackgroundImage = [Drawing.Image]::FromFile('$PWD\screen.png'); `$f.BackgroundImageLayout = 'None'; `$f.ShowDialog()
 "@
 Start-Sleep 7
 $b = New-Object Drawing.Bitmap 1024, 768; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$PWD\out\screen.png")
