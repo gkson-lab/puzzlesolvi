@@ -26,8 +26,14 @@ jobs:
           .\ocr_check.exe | Tee-Object read.txt
           if ($LASTEXITCODE -or -not (Select-String -Quiet "checkmate in 2" read.txt)) { throw "didn't read it" }
       - run: .\Windows\test\run.ps1
+      - name: start.bat starts it, once
+        run: |
+          Copy-Item Windows\start.bat .; cmd /c start.bat; Start-Sleep 3; cmd /c start.bat
+          $n = @(Get-Process puzzlesolvi -ErrorAction SilentlyContinue).Count; Stop-Process -Name puzzlesolvi -ErrorAction SilentlyContinue
+          Write-Output "said: $n running"; if ($n -ne 1) { throw "wrong number running" }
+          exit 0
       - name: release
         if: always()
         shell: bash
         run: |
-          gh release create "pc-${{ github.run_number }}" puzzlesolvi.exe $(ls out/* 2>/dev/null) --title "windows ${{ github.run_number }}" ${{ job.status != 'success' && '--prerelease' || '' }} --notes "one file, nothing to install. windows 10 (2004) or newer."
+          gh release create "pc-${{ github.run_number }}" puzzlesolvi.exe Windows/start.bat $(ls out/* 2>/dev/null) --title "windows ${{ github.run_number }}" ${{ job.status != 'success' && '--prerelease' || '' }} --notes "one file, nothing to install. windows 10 (2004) or newer."
