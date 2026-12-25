@@ -9,3 +9,19 @@ build/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(FLAGS) -c $< -o $@
 -include $(OBJ:.o=.d)
+
+# the windows app, one file: make -j4 windows
+WINCXX ?= x86_64-w64-mingw32-g++-posix
+WINDRES ?= x86_64-w64-mingw32-windres
+WSRC = $(wildcard Core/*.cpp Core/stockfish/*.cpp Core/stockfish/syzygy/*.cpp Windows/*.cpp)
+WOBJ = $(WSRC:%.cpp=build/win/%.o)
+windows: build/puzzlesolvi.exe
+build/puzzlesolvi.exe: $(WOBJ) build/win/app.res
+	$(WINCXX) -static -s -mwindows $^ -o $@ -lgdiplus -lgdi32 -lole32 -luuid -lshell32
+build/win/app.res: Windows/app.rc $(wildcard Windows/*.manifest Windows/pieces/*)
+	@mkdir -p $(@D)
+	$(WINDRES) $< -O coff -o $@
+build/win/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(WINCXX) $(FLAGS) -mpopcnt -DUSE_POPCNT -DUSE_SSE2 -c $< -o $@
+-include $(WOBJ:.o=.d)

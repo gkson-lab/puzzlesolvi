@@ -29,6 +29,7 @@ class Reader {
   void forget();
   Reading read(const Image &im);
   size_t sets() const { return sets_.size(); }
+  bool anywhere = false;                // a desktop: the board can be any size, any place
   std::vector<PieceSet> &all() { return sets_; }
 
  private:
@@ -38,5 +39,5 @@ class Reader {
   Board last_;
 };
 
-Board findBoard(const Image &im, const Board &hint);
+Board findBoard(const Image &im, const Board &hint, bool anywhere = false);
 }

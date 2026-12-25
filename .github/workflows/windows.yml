@@ -1,0 +1,29 @@
+name: windows
+on:
+  push: { branches: [main], paths: ["Windows/**", "Core/**", "Makefile", ".github/workflows/windows.yml"] }
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: { group: windows, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix && make -j4 windows
+      - uses: actions/upload-artifact@v4
+        with: { name: exe, path: build/puzzlesolvi.exe }
+  try:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exe }
+      - run: .\Windows\test\run.ps1
+      - name: release
+        if: always()
+        shell: bash
+        run: |
+          gh release create "pc-${{ github.run_number }}" puzzlesolvi.exe out/* --title "windows ${{ github.run_number }}" ${{ job.status != 'success' && '--prerelease' || '' }} --notes "one file, nothing to install. windows 10 (2004) or newer."

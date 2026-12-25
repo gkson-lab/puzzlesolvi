@@ -6,7 +6,16 @@ for puzzles and games against bots. using it against people is cheating and gets
 
 everything runs on the phone: no server, no account, frames are never saved.
 
-## install
+## windows
+
+get `puzzlesolvi.exe` from the newest "windows" [release](https://github.com/gkson-lab/puzzlesolvi/releases) and run it. it finds
+a chess board anywhere on your screen, draws the best move on top of it, and lists the others with their grades. it isn't
+code signed, so windows asks once: more info, run anyway. needs windows 10 (2004) or newer.
+
+screen grabs live in one block of memory that the next one overwrites. the only file it keeps is the piece shapes it has learned
+(`%LOCALAPPDATA%\\puzzlesolvi`, 200 kb at most). its own window and arrow don't show up in screen captures, or it would read its own board.
+
+## install on an iphone
 
 get `puzzlesolvi.ipa` from the newest [release](https://github.com/gkson-lab/puzzlesolvi/releases). it's unsigned, so it has
 to go through a sideloader that signs it with your apple id:
@@ -36,6 +45,7 @@ buttons for that in the app. it can't know about castling rights or en passant f
 | `Core/vision.cpp` | finds the board, reads the pieces, learns new sets |
 | `Core/engine.cpp` | follows the game, runs stockfish 11, grades moves with gk chess's rules |
 | `App/` | keeps it all running in the background, and the one screen |
+| `Windows/` | the windows app |
 | `Widget/`, `Shared/` | the live activity |
 
 `make -j4 && python3 Tests/test_core.py` tests the core (needs node with playwright, python-chess and pillow). github

@@ -118,9 +118,48 @@ float inkLum(const Feature &f) {
   return a / b;
 }
 const char *kBack = "rnbqkbnr";
+
+// every place and size on a big screen. each level halves the picture, so boards are always 160 to 320 px in the search
+Board sweep(const Image &im) {
+  int w = im.w, h = im.h; float scale = 1;
+  std::vector<uint8_t> g(size_t(w) * h);
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+    const uint8_t *p = im.px + size_t(y) * im.stride + x * 4; g[size_t(y) * w + x] = uint8_t((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
+  }
+  Board best; float top = .74f;
+  for (;;) {
+    for (float S = scale == 1 ? 200.f : 160.f; S < 326 && S <= std::min(w, h); S *= 1.015f) {
+      // pairs of neighbours, light then dark, spread over the board. nearly every place fails in the first few
+      static const int at[14][2] = {{0,0},{7,7},{3,3},{0,6},{6,0},{4,2},{2,4},{7,1},{1,7},{5,5},{2,0},{4,6},{1,3},{6,4}};
+      int off[14][4]; float s = S / 8;
+      for (int i = 0; i < 14; i++) {
+        int r = at[i][0], c = at[i][1], d = c == 7 ? -1 : 1;
+        auto o = [&](float cc, float rr) { return int(rr * s) * w + int(cc * s); };
+        off[i][0] = o(c + .91f, r + .09f); off[i][1] = o(c + d + .91f, r + .09f);
+        off[i][2] = o(c + .09f, r + .91f); off[i][3] = o(c + d + .09f, r + .91f);
+      }
+      int step = std::max(1, int(S * .011f));
+      for (int y = 0; y + S < h; y += step) for (int x = 0; x + S < w; x += step) {
+        const uint8_t *p = g.data() + size_t(y) * w + x; int bad = 0;
+        for (int i = 0; i < 14 && bad < 6; i++) bad += (p[off[i][0]] - p[off[i][1]] < 12) + (p[off[i][2]] - p[off[i][3]] < 12);
+        if (bad >= 6) continue;
+        float q = score(im, x * scale, y * scale, S * scale, .09f, true);
+        if (q > .74f) q += .1f * score(im, x * scale, y * scale, S * scale, .04f, false);
+        if (q > top) { top = q; best = {x * scale, y * scale, S * scale, true}; }
+      }
+    }
+    if (std::min(w, h) < 326) break;
+    int W = w / 2, H = h / 2; std::vector<uint8_t> n(size_t(W) * H);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      const uint8_t *p = g.data() + size_t(2 * y) * w + 2 * x; n[size_t(y) * W + x] = uint8_t((p[0] + p[1] + p[w] + p[w + 1]) / 4);
+    }
+    g.swap(n); w = W; h = H; scale *= 2;
+  }
+  return best;
+}
 }  // namespace
 
-Board findBoard(const Image &im, const Board &hint) {
+Board findBoard(const Image &im, const Board &hint, bool anywhere) {
   if (hint.ok && fine(im, hint.x, hint.y, hint.size) > 1.6f) return hint;
   Board best; float top = .74f;
   float W = float(im.w);
@@ -130,13 +169,14 @@ Board findBoard(const Image &im, const Board &hint) {
       if (q > top) { top = q; best = {x, y, S, true}; }
     }
   };
-  for (float S = W; S >= W * .55f; S -= 5) {
+  if (anywhere) best = sweep(im);
+  else for (float S = W; S >= W * .55f; S -= 5) {
     scan((W - S) / 2, S);
     if (W - S > 8) { scan(0, S); scan(W - S, S); }
   }
   if (!best.ok) return best;
   float f = fine(im, best.x, best.y, best.size);
-  for (float step : {3.f, 1.5f, .75f, .5f})
+  for (float step : {std::max(3.f, best.size / 200), 1.5f, .75f, .5f})
     for (int pass = 0; pass < 4; pass++) {
       Board from = best; bool moved = false;
       for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int ds = -1; ds <= 1; ds++) {
@@ -158,7 +198,7 @@ Board findBoard(const Image &im, const Board &hint) {
 Reading Reader::read(const Image &im) {
   Reading out;
   out.cells.fill('.'); out.lit.fill(false);
-  out.board = last_ = findBoard(im, last_);
+  out.board = last_ = findBoard(im, last_, anywhere);
   if (!last_.ok) return out;
 
   std::array<Feature, 64> f; std::array<RGB, 64> bg; std::array<bool, 64> full{};

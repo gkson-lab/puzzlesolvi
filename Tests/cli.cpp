@@ -13,6 +13,7 @@ int main(int c, char **v) {
     std::istringstream s(l); std::string a; s >> a; char *r = nullptr;
     if (a == "analyze") { int ms; s >> ms; r = ps_analyze(ms); }
     else if (a == "flip") { ps_flip(); continue; }
+    else if (a == "desktop") { ps_set_desktop(1); continue; }
     else if (a == "init") { ps_init(c > 1 ? v[1] : ""); continue; }
     else { int w = std::stoi(a), h; std::string p; s >> h >> p; std::ifstream f(p, std::ios::binary);
       std::vector<char> d((std::istreambuf_iterator<char>(f)), {}); r = ps_frame((uint8_t *)d.data(), w, h, w * 4); }

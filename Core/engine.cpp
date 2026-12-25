@@ -210,6 +210,8 @@ void ps_init(const char *path) {
   reader.load(path ? path : ""); fen.clear(); pending.clear(); last = {}; cache.clear();
 }
 
+void ps_set_desktop(int on) { reader.anywhere = on; }
+
 char *ps_frame(const uint8_t *px, int w, int h, int stride) {
   vision::Reading r = reader.read({px, w, h, stride});
   if (!r.board.ok || r.pieces < 2) { pending.clear(); return strdup(state("noboard", &r).c_str()); }
