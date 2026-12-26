@@ -31,7 +31,7 @@ struct Advice {
   std::string status = "noboard", board, played, playedGrade, over;
   bool whiteBottom = true, mine = false, thinking = false, learned = false;
   std::vector<Move> moves; RECT where{};
-  int pick = 0; bool exact = true, guessed = false; std::string pv, goal, hint, quote;
+  int pick = 0; bool exact = true; std::string pv, goal, hint, quote;
   const Move *move() const { return pick < int(moves.size()) ? &moves[pick] : nullptr; }
 };
 
@@ -113,17 +113,27 @@ bool readPuzzle(Advice &a, const uint32_t *px, int W, int H, int vx, int vy, uin
 
 void setMode() { ps_set_mode(kWant[want], puzzle); ps_set_bullet(bullet); ps_set_elo(elo); }
 
+// the display windows calls number 1, or the lowest there is. the others are never looked at
+RECT displayOne() {
+  struct Find { int least = 1 << 30; RECT r{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)}; } f;
+  EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
+    MONITORINFOEXW i{}; i.cbSize = sizeof i; auto &f = *(Find *)p; if (!GetMonitorInfoW(m, &i)) return TRUE;
+    const wchar_t *d = wcsstr(i.szDevice, L"DISPLAY"); int n = d ? _wtoi(d + 7) : 0; if (n > 0 && n < f.least) { f.least = n; f.r = i.rcMonitor; } return TRUE; }, LPARAM(&f));
+  return f.r;
+}
+bool seesOwnArrow(const Advice &a, const uint32_t *px, int W, int H, int vx, int vy);
 void solve() {
   wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir);
   std::wstring d = std::wstring(dir) + L"\\puzzlesolvi"; CreateDirectoryW(d.c_str(), nullptr);
   wchar_t brief[MAX_PATH]; GetShortPathNameW(d.c_str(), brief, MAX_PATH);          // the core opens files by ansi path
   char path[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, brief, -1, path, MAX_PATH, nullptr, nullptr);
-  ps_init((std::string(path) + "\\pieces.bin").c_str()); ps_set_desktop(1); setMode();
+  ps_init((std::string(path) + "\\pieces2.bin").c_str()); ps_set_desktop(1); setMode();
   wchar_t me[MAX_PATH], small[MAX_PATH]; GetModuleFileNameW(nullptr, me, MAX_PATH); std::wstring strong = std::wstring(me, wcsrchr(me, L'\\') + 1) + L"stockfish.exe";
   if (GetShortPathNameW(strong.c_str(), small, MAX_PATH)) { char e[MAX_PATH]; WideCharToMultiByte(CP_ACP, 0, small, -1, e, MAX_PATH, nullptr, nullptr); std::string path = e; if (!testOut.empty()) ps_engine(e); else std::thread([path] { ps_engine(path.c_str()); }).detach(); }       // the built-in engine answers until it has loaded
 
   HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen); HBITMAP bmp = nullptr; uint32_t *bits = nullptr; int W = 0, H = 0;
   Advice a; int misses = 0; uint64_t words = 0; DWORD lastRead = 0, lastFull = 0; bool wasPuzzle = false, still = false, lost = false; uint64_t looked = 0;
+  int black = 0;
   while (!quit) {
     std::vector<std::function<void()>> jobs;
     { std::unique_lock<std::mutex> g(lock); wake.wait_for(g, std::chrono::milliseconds(a.board.empty() ? 400 : bullet ? 25 : 120), [] { return quit || !todo.empty(); }); jobs.swap(todo); }
@@ -131,7 +141,7 @@ void solve() {
     for (auto &f : jobs) f();
     if (!jobs.empty()) { still = false; if (!a.board.empty()) think(a); }
     if (paused) continue;
-    int x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN), w = GetSystemMetrics(SM_CXVIRTUALSCREEN), h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    RECT one = displayOne(); int x = one.left, y = one.top, w = one.right - one.left, h = one.bottom - one.top;          // never any other display
     if (w != W || h != H) {
       BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
       HBITMAP n = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, (void **)&bits, nullptr, 0); if (!n) continue;
@@ -147,6 +157,12 @@ void solve() {
     auto wipe = [&] { for (LONG r = k.top; r < k.bottom; r++) SecureZeroMemory(bits + size_t(r) * w + k.left, size_t(k.right - k.left) * 4); };
     if (!full && still && sum == looked) { wipe(); continue; }          // nothing changed since the last look
     looked = sum;
+    if (canArrow && seesOwnArrow(a, bits, w, h, x, y)) { canArrow = false; wipe(); still = false; a = {}; ps_lost(); publish(a); continue; }
+    if (full && a.board.empty()) {          // all one colour, black: windows or a graphics driver is keeping the picture back
+      bool dark = true; for (size_t i = 0; dark && i < size_t(w) * h; i += 997) dark = !(bits[i] & 0xffffff);
+      if (dark) { wipe(); if (++black == 4) { a.status = "black"; publish(a); } continue; }
+      black = 0; if (a.status == "black") { a.status = ""; publish(a); }
+    }
     std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status"); still = st == "same"; lost = st == "noboard"; { std::lock_guard<std::mutex> g(lock); report = s; }
     size_t b = s.find("\"board\":["); float bx = 0, by = 0, bs = 0;
     if (b != std::string::npos) sscanf(s.c_str() + b + 9, "%f,%f,%f", &bx, &by, &bs);
@@ -157,7 +173,6 @@ void solve() {
     if (puzzle && (fresh || (st == "same" && GetTickCount() - lastRead > 1200))) { reworded = readPuzzle(a, bits, w, h, x, y, words); lastRead = GetTickCount(); }
     wipe();         // read, so gone. a grab never outlives the read, or touches the disk
     if (flag(s, "learned")) a.learned = true;
-    if (fresh || st == "same") a.guessed = flag(s, "guessed");
     if (st == "new") { misses = 0; a.status = st; think(a); }
     else if (st == "held") misses = 0;                 // a piece in your hand, or a popup. the last move still stands
     else if (st == "same") {
@@ -172,6 +187,17 @@ void ask(std::function<void()> f) { { std::lock_guard<std::mutex> g(lock); todo.
 
 // ---- drawing ----
 PointF spot(const Advice &a, const char *q) { float f = q[0] - 'a', r = '8' - q[1]; return a.whiteBottom ? PointF(f, r) : PointF(7 - f, 7 - r); }
+// is the arrow the app drew itself in the picture? then windows isn't hiding it from us, and it must go
+bool seesOwnArrow(const Advice &a, const uint32_t *px, int W, int H, int vx, int vy) {
+  const Move *m = a.move(); if (!m || a.board.empty() || !IsWindowVisible(overlay)) return false;
+  float s = (a.where.right - a.where.left) / 8.f; PointF p = spot(a, m->uci.c_str()), q = spot(a, m->uci.c_str() + 2); unsigned c = gradeOf(m->grade).color; int hits = 0;
+  for (float t : {.1f, .2f, .3f, .4f, .5f}) {
+    int X = int(a.where.left - vx + (p.X + .5f + (q.X - p.X) * t) * s), Y = int(a.where.top - vy + (p.Y + .5f + (q.Y - p.Y) * t) * s); if (X < 0 || Y < 0 || X >= W || Y >= H) return false;
+    uint32_t k = px[size_t(Y) * W + X]; hits += std::abs(int(k & 255) - int(c >> 16 & 255)) < 32 && std::abs(int(k >> 8 & 255) - int(c >> 8 & 255)) < 32 && std::abs(int(k >> 16 & 255) - int(c & 255)) < 32;
+  }
+  return hits > 3;
+}
+
 void drawArrow(Graphics &g, const Advice &a, const Move &m, float x, float y, float s) {
   PointF p = spot(a, m.uci.c_str()), q = spot(a, m.uci.c_str() + 2);
   p = {x + (p.X + .5f) * s, y + (p.Y + .5f) * s}; q = {x + (q.X + .5f) * s, y + (q.Y + .5f) * s};
@@ -223,9 +249,10 @@ void paint(Graphics &g, const Advice &a) {
   SolidBrush bg(rgb(kDark)); g.FillRectangle(&bg, 0, 0, kW, kH);
   const Move *m = a.move(); std::wstring head, under;
   if (paused) head = L"paused";
-  else if (a.status == "unknown") { head = L"can't read these pieces"; under = L"start a new game once and i'll learn them, or switch the piece theme to neo."; }
-  else if (a.status == "unclear") { head = L"can't see the whole board"; under = L"something may be covering it. close any popup over the board."; }
-  else if (a.board.empty()) { head = a.thinking ? L"thinking" : L"looking for a board"; if (!a.thinking) under = L"open a chess puzzle or a game against a bot."; }
+  else if (a.status == "unknown") { head = L"not sure what's there"; under = L"some pieces aren't clear, so no move. start a new game once and i'll learn them, or use the neo pieces."; }
+  else if (a.status == "black") { head = L"windows shows me black"; under = L"i can't see display 1 at all. something is blocking screen capture."; }
+  else if (a.status == "unclear") { head = L"can't see the whole board"; under = L"one or two pieces aren't clear, so no move. close anything that's over the board."; }
+  else if (a.board.empty()) { head = a.thinking ? L"thinking" : L"looking for a board"; if (!a.thinking) under = L"open a chess puzzle or a bot game on display 1."; }
   else if (!a.over.empty()) head = wide(a.over);
   else if (a.thinking) head = a.goal.empty() ? L"thinking" : L"solving: " + wide(a.goal);
   else if (a.mine && m) {
@@ -242,7 +269,6 @@ void paint(Graphics &g, const Advice &a) {
     badge(g, a.playedGrade, 14, 10, 28); label(g, wide(a.played), 50, 8, 130, 24, kText, true, StringAlignmentNear, L"Segoe UI", 32);
     label(g, L"you played: " + wide(a.playedGrade), 176, 8, 180, 14, gradeOf(a.playedGrade).color, false, StringAlignmentNear, L"Segoe UI", 32); under = L"waiting for the bot.";
   } else { head = L"bot's move"; under = L"wrong? the \u2026 menu can swap sides."; }
-  if (head.empty() && a.guessed) under = L"new pieces to me, so check it. " + under;
   if (!head.empty()) label(g, head, 14, 8, 300, 20, kText, true, StringAlignmentNear, L"Segoe UI", 32);
   { Font f(L"Segoe UI", 13, FontStyleRegular, UnitPixel); SolidBrush b(rgb(kMuted)); StringFormat sf; sf.SetTrimming(StringTrimmingEllipsisWord); g.DrawString(under.c_str(), -1, &f, RectF(12, 41, kW - 24, 36), &sf, &b); }
   { bool on = eloCounts(); float f = (elo - 100) / 3100.f; RectF t = kTrack, d = kTrack; d.Width = max(t.Height, t.Width * f);
@@ -310,7 +336,7 @@ void menu() {
   switch (TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, win, nullptr)) {
     case 1: arrow = !arrow; remember(); break; case 2: docked = !docked; dock(now()); break;
     case 3: ask([] { ps_flip(); }); break; case 4: ask([] { ps_swap_turn(); }); break; case 5: ask([] { ps_forget_pieces(); }); break;
-    case 6: { std::string t; { std::lock_guard<std::mutex> g(lock); t = report; } t += std::string("\r\nengine ") + ps_engine_name() + ", screen " + std::to_string(GetSystemMetrics(SM_CXVIRTUALSCREEN)) + "x" + std::to_string(GetSystemMetrics(SM_CYVIRTUALSCREEN)) + ", scale " + std::to_string(dpi);
+    case 6: { std::string t; { std::lock_guard<std::mutex> g(lock); t = report; } t += std::string("\r\nengine ") + ps_engine_name() + ", screen " + std::to_string(displayOne().right - displayOne().left) + "x" + std::to_string(displayOne().bottom - displayOne().top) + " of " + std::to_string(GetSystemMetrics(SM_CMONITORS)) + (canArrow ? ", arrow hidden" : ", arrow off") + ", scale " + std::to_string(dpi);
       if (OpenClipboard(win)) { EmptyClipboard(); HGLOBAL c = GlobalAlloc(GMEM_MOVEABLE, t.size() + 1); memcpy(GlobalLock(c), t.c_str(), t.size() + 1); GlobalUnlock(c); SetClipboardData(CF_TEXT, c); CloseClipboard(); } break; }
   }
   DestroyMenu(m); refresh();
@@ -357,14 +383,14 @@ LONG WINAPI crashed(EXCEPTION_POINTERS *e) {
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
   SetUnhandledExceptionFilter(crashed);
   int argc; LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc); 
-  wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir); std::wstring home = std::wstring(dir) + L"\\puzzlesolvi"; CreateDirectoryW(home.c_str(), nullptr); settingsFile = home + L"\\settings.ini";
+  wchar_t dir[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir); std::wstring home = std::wstring(dir) + L"\\puzzlesolvi"; CreateDirectoryW(home.c_str(), nullptr); settingsFile = home + L"\\settings.ini"; DeleteFileW((home + L"\\pieces.bin").c_str());      // pieces learned by older versions, some of them wrong
   speed = max(0, min(2, number(L"speed", 1))); want = max(0, min(6, number(L"want", 0))); puzzle = number(L"puzzle", 0) != 0; arrow = number(L"arrow", 1) != 0; bullet = number(L"bullet", 0) != 0; elo = max(100, min(3200, number(L"elo", 3200)));
   if (argc > 2 && !wcscmp(argv[1], L"--log")) { logOut = argv[2]; puzzle = argc > 3 && _wtoi(argv[3]); }
   if (argc > 2 && !wcscmp(argv[1], L"--picture")) { testOut = argv[2]; want = argc > 3 ? _wtoi(argv[3]) : 0; puzzle = argc > 4 && _wtoi(argv[4]); bullet = argc > 5 && _wtoi(argv[5]); elo = argc > 6 ? _wtoi(argv[6]) : 3200; }     // for ci
   GdiplusStartupInput in; ULONG_PTR token; GdiplusStartup(&token, &in, nullptr);
   WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(1)); wc.lpszClassName = L"puzzlesolvi"; wc.hbrBackground = CreateSolidBrush(kCanvas); RegisterClassW(&wc);
   WNDCLASSW ov{}; ov.lpfnWndProc = DefWindowProcW; ov.hInstance = inst; ov.lpszClassName = L"puzzlesolvi-arrow"; RegisterClassW(&ov);
-  dpi = GetDpiForSystem() / 96.f; int w = int(kW * dpi), h = int(kH * dpi); RECT area; SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+  dpi = GetDpiForSystem() / 96.f; int w = int(kW * dpi), h = int(kH * dpi); RECT area; { MONITORINFO mi{}; mi.cbSize = sizeof mi; RECT one = displayOne(); GetMonitorInfoW(MonitorFromRect(&one, MONITOR_DEFAULTTOPRIMARY), &mi); area = mi.rcWork; }
   win = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"puzzlesolvi", L"puzzlesolvi", WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, (area.left + area.right - w) / 2, area.bottom - h - 24, w, h, nullptr, nullptr, inst, nullptr);
   overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"puzzlesolvi-arrow", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
   // the app must not read its own arrow, so both windows stay out of screen captures. where windows can't do that, there's no arrow

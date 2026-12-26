@@ -25,6 +25,8 @@ it isn't code signed, so windows asks once: more info, run anyway. needs windows
 the zip comes with stockfish 19, which runs next to the app on all but two of your cpu threads. without it the built-in stockfish 11 does the work.
 it's for bots, puzzles and practice: sites ban people for using an engine against other players.
 
+it only ever looks at display 1. when a piece isn't clear it says so and gives no move, it never fills one in.
+
 a screen grab is wiped from memory as soon as the board has been read, and never touches the disk. it only keeps your settings
 and the piece shapes it has learned (`%LOCALAPPDATA%\puzzlesolvi`, 200 kb at most). its own window and arrow don't show up in screen captures, or it would read its own board.
 
@@ -61,7 +63,7 @@ buttons for that in the app. it can't know about castling rights or en passant f
 | `Windows/` | the windows app |
 | `Widget/`, `Shared/` | the live activity |
 
-`make -j4 && python3 Tests/test_core.py` (and `test_modes.py`, `test_desktop.py`) tests the core (needs node with playwright, python-chess and pillow). github
+`make -j4 && python3 Tests/test_core.py` (and `test_modes.py`, `test_desktop.py`, `test_pieces.py`, `test_play.py`, `test_session.py`, `test_screens.py`, `test_big.py`) tests the core (needs node with playwright, python-chess and pillow). github
 actions builds the ipa on every push to main.
 
 ## license

@@ -7,6 +7,8 @@ for ($i = 0; $i -lt $want.Count; $i++) {
   if ($want[$i] -eq '-') { continue }
   $end = if ($i + 1 -lt $shown.Count) { $shown[$i + 1] } else { [long]::MaxValue }
   $hit = $log | Where-Object { $p = $_ -split ' '; [long]$p[0] -ge $shown[$i] -and [long]$p[0] -lt $end -and $p[1] -eq $want[$i] } | Select-Object -Last 1
+  # once read, it has to stay read: nothing else may show up while the picture doesn't change
+  $first = $true; $seen = $false; foreach ($l in $log) { $p = $l -split ' '; if ([long]$p[0] -lt $shown[$i] -or [long]$p[0] -ge $end) { continue }; if ($p[1] -eq $want[$i]) { $seen = $true } elseif ($seen) { $bad++; Write-Output "sat $i made up: $l" } }
   if ($hit) { Write-Output "sat $i said: $([long]($hit -split ' ')[0] - $shown[$i]) ms, $hit" } else { $bad++; Write-Output "sat $i said: nothing for $($want[$i])" }
 }
 if ($bad) { $log; throw "lost the board $bad times" }

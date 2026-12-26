@@ -33,6 +33,12 @@ jobs:
           Copy-Item (Get-ChildItem sf -Recurse -Filter *.exe)[0].FullName stockfish.exe
           Copy-Item (Get-ChildItem sf -Recurse -Filter Copying*)[0].FullName "stockfish licence.txt"
           Get-Item stockfish.exe | Select-Object Name, Length
+      - name: ask microsoft defender
+        run: |
+          $d = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"; if (-not (Test-Path $d)) { 'defender: not on this machine'; exit 0 }
+          & $d -SignatureUpdate | Select-Object -Last 1
+          foreach ($f in 'puzzlesolvi.exe', 'stockfish.exe', 'Windows\start.bat') { $o = & $d -Scan -ScanType 3 -DisableRemediation -File "$PWD\$f"; "defender $f said: exit $LASTEXITCODE, $($o | Select-Object -Last 1)" }
+          exit 0
       - name: read a coach bubble
         run: |
           .\ocr_check.exe | Tee-Object read.txt

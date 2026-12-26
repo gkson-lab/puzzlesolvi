@@ -350,7 +350,7 @@ std::string state(const char *status, const vision::Reading *r) {
   std::ostringstream s;
   s << "{\"status\":\"" << status << "\",\"fen\":\"" << fen << "\",\"whiteBottom\":" << (whiteBottom ? "true" : "false")
     << ",\"mine\":" << (!fen.empty() && (field(fen, 1) == "w") == whiteBottom ? "true" : "false")
-    << ",\"learned\":" << (r && r->learned ? "true" : "false") << ",\"guessed\":" << (r && r->guessed ? "true" : "false") << ",\"unknown\":" << (r ? r->unknown : 0)
+    << ",\"learned\":" << (r && r->learned ? "true" : "false") << ",\"unknown\":" << (r ? r->unknown : 0)
     << ",\"lastMove\":\"" << last.uci << "\"";
   if (r && r->board.ok) s << ",\"board\":[" << r->board.x << "," << r->board.y << "," << r->board.size << "]";
   s << "}";
@@ -375,8 +375,8 @@ void ps_set_desktop(int on) { reader.anywhere = on; }
 char *ps_frame(const uint8_t *px, int w, int h, int stride) {
   vision::Reading r = reader.read({px, w, h, stride});
   if (!r.board.ok || r.pieces < 2) { pending.clear(); return strdup(state("noboard", &r).c_str()); }
-  bool tracking = !fen.empty() && !r.start && !r.guessed;
-  auto settle = [&] { r.cells = r.filled; r.unknown = int(std::count(r.cells.begin(), r.cells.end(), '?')); };      // no game to check against: take the best guesses
+  bool tracking = !fen.empty() && !r.start;
+  auto settle = [&] { r.cells = r.filled; r.unknown = int(std::count(r.cells.begin(), r.cells.end(), '?')); };      // no game to check against: fill in what the rules settle
   if (!tracking) settle();
   if (r.unknown && !tracking) { pending.clear(); return strdup(state(r.unknown > 2 ? "unknown" : "moving", &r).c_str()); }
   std::string seen(r.cells.begin(), r.cells.end());
@@ -416,7 +416,7 @@ char *ps_frame(const uint8_t *px, int w, int h, int stride) {
   if (!fen.empty() && field(fen, 0) == want) return strdup(state("same", &r).c_str());
   if (r.start) cache.clear();
   fresh(want, r);
-  return strdup(state(!fen.empty() ? "new" : r.guessed ? "unknown" : "moving", &r).c_str());      // named the pieces, but no position looks like that
+  return strdup(state(!fen.empty() ? "new" : "moving", &r).c_str());      // named the pieces, but no position looks like that
 }
 
 char *ps_state(void) { return strdup(state("same", nullptr).c_str()); }

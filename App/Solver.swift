@@ -91,7 +91,7 @@ final class Core {
         queue.async {
             let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            ps_init(dir.appendingPathComponent("pieces.bin").path)
+            ps_init(dir.appendingPathComponent("pieces2.bin").path)
         }
     }
 
@@ -115,7 +115,7 @@ final class Core {
         guard let s: State = pixels(jpeg, { px, w, h, stride in decode(ps_frame(px, Int32(w), Int32(h), Int32(stride))) }) else { return }
         switch s.status {
         case "new": misses = 0; think(learned: s.learned)
-        case "same":
+        case "same", "held":                      // held: a piece in the hand, or something passing over. the advice stands
             misses = 0
             if current.phase == .waiting || current.phase == .unknown { think(learned: s.learned) }
         case "moving": lookAgain()
