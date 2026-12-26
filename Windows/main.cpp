@@ -89,7 +89,7 @@ void think(Advice &a) {
   }
   a.pick = atoi(text(j, "pick").c_str()); a.exact = flag(j, "exact"); a.pv = text(j, "pv");
   LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); tookMs = int((t.QuadPart - grabbed.QuadPart) * 1000 / f.QuadPart);
-  if (!logOut.empty()) if (FILE *o = _wfopen(logOut.c_str(), L"a")) { fprintf(o, "%lu %s %s %s mine %d took %d [%s] [%s]\n", GetTickCount(), a.board.c_str(), a.move() ? a.move()->san.c_str() : "-", a.move() ? a.move()->grade.c_str() : "-", a.mine, tookMs.load(), ps_engine_name(), a.goal.c_str()); fclose(o); }
+  if (!logOut.empty()) if (FILE *o = _wfopen(logOut.c_str(), L"a")) { fprintf(o, "%lu %s %s %s mine %d took %d [%s] [%s] words %s\n", GetTickCount(), a.board.c_str(), a.move() ? a.move()->san.c_str() : "-", a.move() ? a.move()->grade.c_str() : "-", a.mine, tookMs.load(), ps_engine_name(), a.goal.c_str(), readNote.c_str()); fclose(o); }
   publish(a);
 }
 
@@ -104,9 +104,9 @@ bool readPuzzle(Advice &a, const uint32_t *px, int W, int H, int vx, int vy, uin
     if (!((x | y) & 3)) sum = (sum ^ (p & 0xf0f0f0)) * 1099511628211ull;
   }
   bool same = sum == seen; seen = sum; std::string said;
-  if (!same) said = readText((uint8_t *)t.data(), w, h);
+  if (!same) { said = readText((uint8_t *)t.data(), w, h); if (said.empty()) said = readText((uint8_t *)t.data(), w, h); if (said.empty()) seen = 0; }          // came back with nothing: try again on the next look
   SecureZeroMemory(t.data(), t.size() * 4);
-  if (same) return false;
+  if (same || said.empty()) return false;
   std::string j = take(ps_puzzle(said.c_str())), goal = text(j, "goal"), quote = text(j, "quote"), hint = text(j, "hint");
   bool changed = goal != a.goal || quote != a.quote; a.goal = goal; a.quote = quote; a.hint = hint; return changed;
 }
@@ -172,7 +172,8 @@ void solve() {
     bool fresh = st == "new", reworded = false;
     if (fresh) a.where = at;
     if (puzzle != wasPuzzle) { wasPuzzle = puzzle; words = 0; a.goal = a.quote = a.hint = ""; }
-    if (puzzle && (fresh || (st == "same" && GetTickCount() - lastRead > 1200))) { reworded = readPuzzle(a, bits, w, h, x, y, words); lastRead = GetTickCount(); }
+    if (puzzle && fresh && !full) lastRead = lastFull = 0;         // only the board was in the grab. get the words on the next look
+    else if (puzzle && full && (fresh || (st == "same" && GetTickCount() - lastRead > 1200))) { reworded = readPuzzle(a, bits, w, h, x, y, words); lastRead = GetTickCount(); }
     wipe();         // read, so gone. a grab never outlives the read, or touches the disk
     if (flag(s, "learned")) a.learned = true;
     if (st == "new") { misses = 0; a.status = st; think(a); }
@@ -318,7 +319,7 @@ void savePicture(const Advice &a) {           // for ci: write what the window s
   FILE *f = _wfopen((testOut + L".txt").c_str(), L"w");
   fprintf(f, "%s %s %s at %ld,%ld,%ld overlay %d\n", a.board.c_str(), a.move() ? a.move()->san.c_str() : "-", a.move() ? a.move()->grade.c_str() : "-", a.where.left, a.where.top, a.where.right - a.where.left, IsWindowVisible(overlay) != 0);
   RECT r; GetWindowRect(win, &r);
-  fprintf(f, "bar at %ld,%ld goal [%s] quote [%s] pv [%s] ocr %d took %d ms engine [%s]\n", r.left, r.top, a.goal.c_str(), a.quote.c_str(), a.pv.c_str(), canReadText(), tookMs.load(), ps_engine_name());
+  fprintf(f, "bar at %ld,%ld goal [%s] quote [%s] pv [%s] ocr %d (%s) took %d ms engine [%s]\n", r.left, r.top, a.goal.c_str(), a.quote.c_str(), a.pv.c_str(), canReadText(), readNote.c_str(), tookMs.load(), ps_engine_name());
   fclose(f); SetTimer(win, 9, 1500, nullptr);
 }
 Advice now() { std::lock_guard<std::mutex> g(lock); return shown; }
@@ -338,7 +339,7 @@ void menu() {
   switch (TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, win, nullptr)) {
     case 1: arrow = !arrow; remember(); break; case 2: docked = !docked; dock(now()); break;
     case 3: ask([] { ps_flip(); }); break; case 4: ask([] { ps_swap_turn(); }); break; case 5: ask([] { ps_forget_pieces(); }); break;
-    case 6: { std::string t; { std::lock_guard<std::mutex> g(lock); t = report; } t += std::string("\r\nengine ") + ps_engine_name() + ", screen " + std::to_string(displayOne().right - displayOne().left) + "x" + std::to_string(displayOne().bottom - displayOne().top) + " of " + std::to_string(GetSystemMetrics(SM_CMONITORS)) + (canArrow ? ", arrow hidden" : ", arrow off") + ", scale " + std::to_string(dpi);
+    case 6: { std::string t; { std::lock_guard<std::mutex> g(lock); t = report; } t += "\r\nwords " + readNote + std::string(", engine ") + ps_engine_name() + ", screen " + std::to_string(displayOne().right - displayOne().left) + "x" + std::to_string(displayOne().bottom - displayOne().top) + " of " + std::to_string(GetSystemMetrics(SM_CMONITORS)) + (canArrow ? ", arrow hidden" : ", arrow off") + ", scale " + std::to_string(dpi);
       if (OpenClipboard(win)) { EmptyClipboard(); HGLOBAL c = GlobalAlloc(GMEM_MOVEABLE, t.size() + 1); memcpy(GlobalLock(c), t.c_str(), t.size() + 1); GlobalUnlock(c); SetClipboardData(CF_TEXT, c); CloseClipboard(); } break; }
   }
   DestroyMenu(m); refresh();

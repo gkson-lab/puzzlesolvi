@@ -11,4 +11,5 @@ for ($i = 0; $i -lt $want.Count; $i++) {
   $first = $true; $seen = $false; foreach ($l in $log) { $p = $l -split ' '; if ([long]$p[0] -lt $shown[$i] -or [long]$p[0] -ge $end) { continue }; if ($p[1] -eq $want[$i]) { $seen = $true } elseif ($seen) { $bad++; Write-Output "sat $i made up: $l" } }
   if ($hit) { Write-Output "sat $i said: $([long]($hit -split ' ')[0] - $shown[$i]) ms, $hit" } else { $bad++; Write-Output "sat $i said: nothing for $($want[$i])" }
 }
+if (-not ($log -match "\[mate in 2\]")) { $bad++; Write-Output "sat 0 said: never read the puzzle's words" }
 if ($bad) { $log; throw "lost the board $bad times" }
