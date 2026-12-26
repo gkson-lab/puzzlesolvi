@@ -15,6 +15,7 @@ int main(int c, char **v) {
     else if (a == "mode") { std::string w; int p; s >> w >> p; ps_set_mode(w.c_str(), p); continue; }
     else if (a == "puzzle") { std::string t; std::getline(s, t); for (char &c : t) if (c == '|') c = '\n'; r = ps_puzzle(t.c_str()); }
     else if (a == "flip") { ps_flip(); continue; }
+    else if (a == "lost") { ps_lost(); continue; }
     else if (a == "desktop") { ps_set_desktop(1); continue; }
     else if (a == "bullet") { int on; s >> on; ps_set_bullet(on); continue; }
     else if (a == "elo") { int e; s >> e; ps_set_elo(e); continue; }

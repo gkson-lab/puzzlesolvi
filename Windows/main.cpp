@@ -163,10 +163,12 @@ void solve() {
       if (dark) { wipe(); if (++black == 4) { a.status = "black"; publish(a); } continue; }
       black = 0; if (a.status == "black") { a.status = ""; publish(a); }
     }
-    std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status"); still = st == "same"; lost = st == "noboard"; { std::lock_guard<std::mutex> g(lock); report = s; }
+    std::string s = take(ps_frame((uint8_t *)bits, w, h, w * 4)), st = text(s, "status"); still = st == "same"; lost = st != "same" && st != "new";          // anything odd: look at the whole display next time { std::lock_guard<std::mutex> g(lock); report = s; }
     size_t b = s.find("\"board\":["); float bx = 0, by = 0, bs = 0;
     if (b != std::string::npos) sscanf(s.c_str() + b + 9, "%f,%f,%f", &bx, &by, &bs);
     RECT at = {LONG(x + bx), LONG(y + by), LONG(x + bx + bs), LONG(y + by + bs)};
+    if (!full && bs > 0 && (at.left - x < k.left || at.top - y < k.top || at.right - x > k.right || at.bottom - y > k.bottom)) {      // the board moved or grew, and only a part of it was in the grab
+      wipe(); ps_lost(); a = {}; still = false; publish(a); continue; }
     bool fresh = st == "new", reworded = false;
     if (fresh) a.where = at;
     if (puzzle != wasPuzzle) { wasPuzzle = puzzle; words = 0; a.goal = a.quote = a.hint = ""; }
