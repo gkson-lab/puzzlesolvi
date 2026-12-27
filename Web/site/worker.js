@@ -69,4 +69,5 @@ onmessage = async ({ data: d }) => {
   if (d.stop) { run++; if (eye) eye.stop(); eye = keep = null; tell('-', d.stop); }
   if (d.rgba) { see(new Uint8Array(d.rgba), d.w, d.h, d.still ? 3 : 1); postMessage({ next: true }); }
 };
+setInterval(() => postMessage({ beat: true }), 500);
 ready.then(() => postMessage({ ready: true, eye: typeof MediaStreamTrackProcessor !== 'undefined', pen: typeof VideoTrackGenerator !== 'undefined' }), e => postMessage({ error: String(e) }));

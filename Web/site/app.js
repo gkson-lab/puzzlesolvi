@@ -18,8 +18,17 @@ function hush() {
   const n = 16000, b = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
   w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, 8000, true); b.setUint32(28, 16000, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
   for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.round(12 * Math.sin(i * Math.PI / 40)), true);
-  hum = new Audio(URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }))); hum.loop = true; return hum.play().catch(() => {});
+  hum = new Audio(URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }))); hum.loop = true; hum.addEventListener('pause', cut); return hum.play().catch(() => {});
 }
+// another app's sound pauses whatever a page is playing. start it again, and count how often
+let cuts = 0, fails = 0;
+function wake() {
+  if (!stream) return;
+  for (const m of [$('pip'), hum, screen]) if (m && m.paused) m.play().catch(() => { fails++; });
+}
+function cut() { if (stream) { cuts++; for (const t of [0, 150, 500, 1500]) setTimeout(wake, t); } }
+$('pip').addEventListener('pause', cut);
+if (navigator.mediaSession) for (const a of ['play', 'pause', 'stop']) try { navigator.mediaSession.setActionHandler(a, wake); } catch { }
 function plug(track) {
   const v = $('pip'); drawn = !track; if (drawn) paint();
   v.srcObject = track ? new MediaStream([track]) : $('card').captureStream(5); v.play().catch(() => {});
@@ -28,9 +37,10 @@ W.onmessage = ({ data: d }) => {
   if (d.error) show('-', d.error);
   if (d.ready) { idle = true; can = d; show('-', 'ready'); if (d.pen) W.postMessage({ pen: true }); else plug(null); }
   if ('window' in d) try { plug(d.window); } catch { plug(null); }
+  if (d.beat) wake();
   if (d.show) show(...d.show);
   if (d.move && d.move.uci !== lastSaid) { lastSaid = d.move.uci; if ($('say').checked) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(spoken(d.move))); } }
-  if (d.log) { const l = d.log, c = o => Object.entries(o).map(x => x.join(' ')).join(', ') || 'nothing'; $('log').textContent = `${l.looks} looks, ${l.away} while away, longest gap ${(l.gap / 1000).toFixed(1)} s, ${l.size}, ${l.how}${drawn ? ', drawn here' : ''}. here: ${c(l.seen)}. away: ${c(l.seenAway)}${l.error ? '. ' + l.error : ''}`; }
+  if (d.log) { const l = d.log, c = o => Object.entries(o).map(x => x.join(' ')).join(', ') || 'nothing'; $('log').textContent = `${l.looks} looks, ${l.away} while away, longest gap ${(l.gap / 1000).toFixed(1)} s, ${l.size}, ${l.how}${drawn ? ', drawn here' : ''}, paused ${cuts} times, ${fails} failed restarts. here: ${c(l.seen)}. away: ${c(l.seenAway)}${l.error ? '. ' + l.error : ''}`; }
   if (d.saw) { const s = $('saw'); s.width = d.saw.width; s.height = d.saw.height; s.getContext('2d').drawImage(d.saw, 0, 0); d.saw.close(); }
   if (d.blind && stream) look();
   if (d.next) { idle = true; tick(); }
@@ -60,7 +70,7 @@ $('go').onclick = async () => {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false });
     const t = stream.getVideoTracks()[0]; t.onended = () => stop('sharing ended'); t.onmute = () => show(null, 'paused by the phone'); t.onunmute = () => show(null, 'reading'); hush();
-    $('go').textContent = 'stop'; lastSaid = '';
+    $('go').textContent = 'stop'; lastSaid = ''; cuts = fails = 0;
     if (can.eye) try { const c = t.clone(); W.postMessage({ lost: 'worker' }); W.postMessage({ track: c }, [c]); return; } catch { }
     await look();
   } catch (e) { stop(e.name === 'NotAllowedError' ? 'sharing not allowed' : e.message); }
