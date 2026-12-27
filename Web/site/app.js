@@ -1,15 +1,15 @@
 const $ = id => document.getElementById(id), W = new Worker('worker.js');
 const cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true }), k = $('card').getContext('2d');
-let stream = null, screen = null, idle = false, can = {}, big = '-', small = 'loading', timer = 0, lastSaid = '', hum = null, drawn = false;
+let stream = null, screen = null, idle = false, can = {}, big = '-', small = 'loading', grade = '', timer = 0, lastSaid = '', hum = null, drawn = false;
 
-function show(a, b) {
-  big = a ?? big; small = b ?? small; $('move').textContent = big; $('sub').textContent = small; if (drawn) paint();
+function show(a, b, c = '') {
+  if (a !== null) grade = c; big = a ?? big; small = b ?? small; $('move').textContent = big; $('sub').textContent = small; $('grade').textContent = grade; $('grade').dataset.g = grade; if (drawn) paint();
   // the same words where the phone shows what's playing
-  if (hum && navigator.mediaSession && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: big, artist: small });
+  if (hum && navigator.mediaSession && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: grade ? `${big}, ${grade}` : big, artist: small });
 }
 function paint() {        // only where the worker can't draw the floating window itself
   k.fillStyle = '#000'; k.fillRect(0, 0, 640, 300); k.textAlign = 'center'; k.fillStyle = '#fff';
-  k.font = '700 130px sans-serif'; k.fillText(big, 320, 165, 600); k.font = '44px sans-serif'; k.fillStyle = '#bbb'; k.fillText(small, 320, 250, 600);
+  k.font = '700 130px sans-serif'; k.fillText(big, 320, 130, 600); k.font = '700 56px sans-serif'; k.fillText(grade, 320, 200, 600); k.font = '44px sans-serif'; k.fillStyle = '#bbb'; k.fillText(small, 320, 265, 600);
 }
 const spoken = m => { const n = { N: 'knight', B: 'bishop', R: 'rook', Q: 'queen', K: 'king', O: 'castle' }[m.san[0]] || 'pawn'; return n === 'castle' ? n : `${n} ${m.uci.slice(0, 2)} to ${m.uci.slice(2, 4)}`; };
 // a phone puts a page to sleep once another app is in front, unless it's playing something. this is too quiet to hear
@@ -39,7 +39,8 @@ W.onmessage = ({ data: d }) => {
   if ('window' in d) try { plug(d.window); } catch { plug(null); }
   if (d.beat) wake();
   if (d.show) show(...d.show);
-  if (d.move && d.move.uci !== lastSaid) { lastSaid = d.move.uci; if ($('say').checked) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(spoken(d.move))); } }
+  if (d.last) $('last').textContent = d.last;
+  if (d.move && d.move.uci !== lastSaid) { lastSaid = d.move.uci; if ($('say').checked) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(`${spoken(d.move)}, ${d.move.grade}`)); } }
   if (d.log) { const l = d.log, c = o => Object.entries(o).map(x => x.join(' ')).join(', ') || 'nothing'; $('log').textContent = `${l.looks} looks, ${l.away} while away, longest gap ${(l.gap / 1000).toFixed(1)} s, ${l.size}, ${l.how}${drawn ? ', drawn here' : ''}, paused ${cuts} times, ${fails} failed restarts. here: ${c(l.seen)}. away: ${c(l.seenAway)}${l.error ? '. ' + l.error : ''}`; }
   if (d.saw) { const s = $('saw'); s.width = d.saw.width; s.height = d.saw.height; s.getContext('2d').drawImage(d.saw, 0, 0); d.saw.close(); }
   if (d.blind && stream) look();
@@ -86,6 +87,13 @@ $('pic').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try { const b = await createImageBitmap(f); W.postMessage({ lost: 'picture' }); send(b, b.width, b.height, true); b.close(); } catch { show('-', "can't open that picture"); }
 };
+// how strong to play in a bot game. this engine can hold itself back to anything up to 2850. above that it plays its best
+function rate() {
+  const i = $('elo'), n = Math.round(+i.value) || 3200, r = Math.max(100, Math.min(3200, n)); i.value = r; W.postMessage({ elo: r > 2850 ? 0 : r });
+}
+$('elo').onchange = rate;
+const modes = () => { $('rate').hidden = $('mode').value !== 'game'; };
+$('mode').addEventListener('change', modes); modes(); rate();
 $('mode').onchange = e => { W.postMessage({ mode: e.target.value }); W.postMessage({ lost: stream ? 'mode changed' : 'nothing yet' }); if (!stream) W.postMessage({ stop: 'ready' }); };
 $('flip').onclick = () => W.postMessage({ flip: true });
 $('turn').onclick = () => W.postMessage({ turn: true });
