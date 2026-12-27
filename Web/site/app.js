@@ -39,7 +39,7 @@ W.onmessage = ({ data: d }) => {
   if ('window' in d) try { plug(d.window); } catch { plug(null); }
   if (d.beat) wake();
   if (d.show) show(...d.show);
-  if (d.last) $('last').textContent = d.last;
+  if ('last' in d) $('last').textContent = d.last;
   if (d.move && d.move.uci !== lastSaid) { lastSaid = d.move.uci; if ($('say').checked) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(`${spoken(d.move)}, ${d.move.grade}`)); } }
   if (d.log) { const l = d.log, c = o => Object.entries(o).map(x => x.join(' ')).join(', ') || 'nothing'; $('log').textContent = `${l.looks} looks, ${l.away} while away, longest gap ${(l.gap / 1000).toFixed(1)} s, ${l.size}, ${l.how}${drawn ? ', drawn here' : ''}, paused ${cuts} times, ${fails} failed restarts. here: ${c(l.seen)}. away: ${c(l.seenAway)}${l.error ? '. ' + l.error : ''}`; }
   if (d.saw) { const s = $('saw'); s.width = d.saw.width; s.height = d.saw.height; s.getContext('2d').drawImage(d.saw, 0, 0); d.saw.close(); }
