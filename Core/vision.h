@@ -19,7 +19,7 @@ struct Reading {
   std::array<char, 64> cells;           // as seen, top-left first. '.' empty, '?' unknown
   std::array<char, 64> filled;          // the same, with the '?' the rules of chess leave one answer for filled in
   std::array<bool, 64> lit;             // highlighted (last move) squares
-  int unknown = 0, pieces = 0;
+  int unknown = 0, pieces = 0, covered = 0;      // covered: squares under a black window, such as this app's own
   bool start = false, startWhiteBottom = true, learned = false;
   int whiteBottom = -1;                 // from the printed numbers. -1 when there are none to read
 };
@@ -38,7 +38,7 @@ class Reader {
   std::string path_;
   std::vector<PieceSet> sets_;          // sets_[0..builtin_) ship with the app
   size_t builtin_ = 0, used_ = 0;      // used_: the set that matched last, tried first
-  Board last_;
+  Board last_; int misses_ = 0;
 };
 
 Board findBoard(const Image &im, const Board &hint, bool anywhere = false);

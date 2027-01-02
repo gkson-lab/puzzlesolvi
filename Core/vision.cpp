@@ -300,7 +300,11 @@ static int numbers(const Image &im, const Board &b, const std::array<RGB, 64> &b
 Reading Reader::read(const Image &im) {
   Reading out;
   out.cells.fill('.'); out.lit.fill(false);
-  out.board = last_ = findBoard(im, last_, anywhere);
+  last_ = findBoard(im, last_, anywhere);
+  // a page can put the board off centre, next to a score bar. looking everywhere is slow, so only now and then
+  if (last_.ok || anywhere) misses_ = 0;
+  else if (misses_++ % 6 == 0) { last_ = findBoard(im, {}, true); if (last_.size < im.w * .5f) last_.ok = false; }
+  out.board = last_;
   if (!last_.ok) return out;
 
   std::array<Feature, 64> f; std::array<RGB, 64> bg; std::array<bool, 64> full{};
@@ -316,12 +320,25 @@ Reading Reader::read(const Image &im) {
     full[i] = f[i].fill > .1f;
     out.pieces += full[i];
   }
+  std::array<bool, 64> covered{}; std::array<int, 64> dark{};
   // a square whose background is off its tone is a highlight
   for (int tone = 0; tone < 2; tone++) {
     std::vector<float> r, g, b;
     for (int i = 0; i < 64; i++) if (((i / 8 + i % 8) & 1) == tone) { r.push_back(bg[i].r); g.push_back(bg[i].g); b.push_back(bg[i].b); }
     RGB m{median(r), median(g), median(b)};
     for (int i = 0; i < 64; i++) if (((i / 8 + i % 8) & 1) == tone) out.lit[i] = dist(bg[i], m) > 26;
+    // black along the edges, where hardly a piece reaches, is a window lying over the squares. what's under it can't be known
+    if (lum(m) > 60) for (int i = 0; i < 64; i++) if (((i / 8 + i % 8) & 1) == tone) {
+      float s = last_.size / 8, x = last_.x + i % 8 * s, y = last_.y + i / 8 * s; int n = 0;
+      for (float q : {.05f, .95f}) for (float p : {.05f, .3f, .7f, .95f}) n += lum(at(im, x + (p < .1f || p > .9f ? p : q) * s, y + (p < .1f || p > .9f ? q : p) * s)) < 24;
+      dark[i] = n;
+    }
+  }
+  // a window is bigger than a square, so its rim is only believed next to a square that's half black, or along three squares in a row
+  for (int i = 0; i < 64; i++) {
+    bool by = false; for (int k = 0; k < 64; k++) by |= dark[k] > 3 && k != i && std::abs(k / 8 - i / 8) < 2 && std::abs(k % 8 - i % 8) < 2;
+    for (int d : {1, 8}) for (int a = -2; a < 1; a++) { int n = 0; for (int q = a; q < a + 3; q++) { int k = i + q * d; n += k >= 0 && k < 64 && (d == 8 || k / 8 == i / 8) && dark[k] > 1; } by |= n == 3; }
+    covered[i] = by && dark[i] > 1; out.covered += covered[i];
   }
 
   out.whiteBottom = numbers(im, last_, bg);
@@ -406,11 +423,12 @@ Reading Reader::read(const Image &im) {
   used_ = best;
   // on wood or marble a faint patch that looks like no piece at all is only the grain
   if (light.rough > 3 && out.unknown * 6 < out.pieces) for (int i = 0; i < 64; i++) if (out.cells[i] == '?' && f[i].fill < .22f && *std::min_element(cost[i].begin(), cost[i].end()) > .7f) { out.cells[i] = '.'; full[i] = false; out.unknown--; out.pieces--; }
+  for (int i = 0; i < 64; i++) if (covered[i] && out.cells[i] != '?') { out.cells[i] = '?'; out.unknown++; }
   out.filled = out.cells;
   if (out.unknown * 2 > out.pieces) return out;
   // a doubtful square only gets a name when the rules of chess leave one: the king that's missing, or no pawn on the last rows
   int kings[2] = {0, 0}; for (char c : out.cells) { kings[0] += c == 'k'; kings[1] += c == 'K'; }
-  for (int i = 0; i < 64; i++) if (out.cells[i] == '?') {
+  for (int i = 0; i < 64; i++) if (out.cells[i] == '?' && !covered[i]) {
     auto c = cost[i]; for (int side : {0, 1}) { if (kings[side]) c[side * 6] = 9; if (i < 8 || i > 55) c[side * 6 + 5] = 9; }
     int p = int(std::min_element(c.begin(), c.end()) - c.begin()); float d = c[p]; c[p] = 9;
     float gap = *std::min_element(c.begin(), c.end()) - d; if ((d < .6f && gap > .06f) || (d < .42f && gap > .015f)) out.filled[i] = names[p];

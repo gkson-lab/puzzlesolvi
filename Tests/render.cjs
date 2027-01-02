@@ -1,4 +1,4 @@
-// draws phone screenshots of chess apps. stdin: [{out, fen, bottom, theme, last:[sq,sq], dots:[sq], set}]
+// draws phone screenshots of chess apps. stdin: [{out, fen, bottom, theme, last:[sq,sq], dots:[sq], set, left, right, top: where the board sits, bar: a browser's bar, pip: [x, y, width] a floating window}]
 const { chromium } = require('playwright'), fs = require('fs'), path = require('path');
 const T = {
   brown: ['#f0d9b5', '#b58863', '#161512', 0, 170], green: ['#ebecd0', '#739552', '#302e2b', 0, 210],
@@ -8,7 +8,7 @@ const art = {}; for (const f of fs.readdirSync(path.join(__dirname, 'pieces'))) 
 const uri = f => { const e = f.split('.').pop(); return art[f] = art[f] || `data:image/${e === 'svg' ? 'svg+xml' : e};base64,` + fs.readFileSync(f).toString('base64'); };
 const glyph = { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟' };
 const page = j => {
-  const [l, d, bg, m, top] = T[j.theme], s = (402 - 2 * m) / 8; let h = '';
+  const [l, d, bg, m0, top0] = T[j.theme], m = j.left ?? m0, top = j.top ?? top0, s = (402 - m - (j.right ?? m)) / 8; let h = '';
   const rows = j.fen.split(' ')[0].split('/').map(r => r.replace(/\d/g, n => '.'.repeat(n)));
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
     const R = j.bottom === 'b' ? 7 - r : r, C = j.bottom === 'b' ? 7 - c : c, sq = 'abcdefgh'[C] + (8 - R), p = rows[R][C];
@@ -22,7 +22,7 @@ const page = j => {
     if ((j.dots || []).includes(sq)) x += `<i style="position:absolute;left:34%;top:34%;width:32%;height:32%;border-radius:50%;background:rgba(0,0,0,.18)"></i>`;
     h += `<div style="position:absolute;left:${m + c * s}px;top:${top + r * s}px;width:${s}px;height:${s}px;background:${dark ? d : l}">${x}</div>`;
   }
-  return `<body style="margin:0;background:${bg};color:#999;font:16px sans-serif"><p style="padding:70px 16px 0">bot, 1500<span style="float:right">5:00</span></p>${h}<p style="position:absolute;top:720px;left:16px">you. moves 1. e4 e5 2. Nf3</p><button style="position:absolute;top:790px;left:16px;padding:14px 60px">resign</button>`;
+  return `<body style="margin:0;background:${bg};color:#999;font:16px sans-serif"><p style="padding:70px 16px 0">bot, 1500<span style="float:right">5:00</span></p>${h}<p style="position:absolute;top:720px;left:16px">you. moves 1. e4 e5 2. Nf3</p><button style="position:absolute;top:790px;left:16px;padding:14px 60px">resign</button>${j.bar ? `<div style="position:absolute;left:0;bottom:0;width:100%;height:96px;background:#f4f4f6;color:#222;text-align:center;line-height:60px">chess site</div>` : ''}${j.pip ? `<div style="position:absolute;left:${j.pip[0]}px;top:${j.pip[1]}px;width:${j.pip[2]}px;height:${j.pip[2] * 300 / 640}px;border-radius:12px;background:#000;color:#fff;font:700 24px sans-serif;text-align:center">Nf7#</div>` : ''}`;
 };
 (async () => {
   const jobs = JSON.parse(fs.readFileSync(0)), b = await chromium.launch();

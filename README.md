@@ -66,7 +66,7 @@ buttons for that in the app. it can't know about castling rights or en passant f
 | `Windows/` | the windows app |
 | `Widget/`, `Shared/` | the live activity |
 
-`make -j4 && python3 Tests/test_core.py` (and `test_modes.py`, `test_desktop.py`, `test_pieces.py`, `test_play.py`, `test_session.py`, `test_screens.py`, `test_big.py`, and `make_screen.py` then `test_patch.py`) tests the core (needs node with playwright, python-chess and pillow). github
+`make -j4 && python3 Tests/test_core.py` (and `test_modes.py`, `test_desktop.py`, `test_pieces.py`, `test_play.py`, `test_session.py`, `test_screens.py`, `test_big.py`, `test_phone.py`, and `make_screen.py` then `test_patch.py`) tests the core (needs node with playwright, python-chess and pillow). `node Tests/test_web.cjs` tests the browser version. github
 actions builds the ipa on every push to main.
 
 ## license

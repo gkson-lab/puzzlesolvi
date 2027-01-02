@@ -13,8 +13,10 @@ function paint() {        // only where the worker can't draw the floating windo
 }
 const spoken = m => { const n = { N: 'knight', B: 'bishop', R: 'rook', Q: 'queen', K: 'king', O: 'castle' }[m.san[0]] || 'pawn'; return n === 'castle' ? n : `${n} ${m.uci.slice(0, 2)} to ${m.uci.slice(2, 4)}`; };
 // a phone puts a page to sleep once another app is in front, unless it's playing something. this is too quiet to hear
-// with music on, stay silent instead, or it would cut the music off
+// with music on, stay silent instead, or it would cut the music off. then the phone may freeze the page, so that's only for who asks for it
 const quiet = () => $('music').checked;
+const keepMusic = v => { try { localStorage.setItem('music', v ? 1 : 0); } catch { } };
+try { $('music').checked = localStorage.getItem('music') === '1'; } catch { }
 function mix() { try { navigator.audioSession.type = quiet() ? 'ambient' : 'playback'; } catch { } }
 function hush() {
   mix(); if (quiet()) return;
@@ -43,9 +45,13 @@ W.onmessage = ({ data: d }) => {
   if ('window' in d) try { plug(d.window); } catch { plug(null); }
   if (d.beat) wake();
   if (d.show) show(...d.show);
+  if (d.asleep && stream) {
+    if (quiet()) { $('music').checked = false; keepMusic(false); hush(); $('note').textContent = 'your phone froze this page while you were away, so "let my music play" is off now. go back to your puzzle.'; }
+    else $('note').textContent = 'your phone froze this page while you were away. tap stop, then watch my screen again, and keep the floating window open.';
+  }
   if ('last' in d) $('last').textContent = d.last;
   if (d.move && d.move.uci !== lastSaid) { lastSaid = d.move.uci; if ($('say').checked) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(`${spoken(d.move)}, ${d.move.grade}`)); } }
-  if (d.log) { const l = d.log, c = o => Object.entries(o).map(x => x.join(' ')).join(', ') || 'nothing'; $('log').textContent = `${l.looks} looks, ${l.away} while away, longest gap ${(l.gap / 1000).toFixed(1)} s, ${l.size}, ${l.how}${drawn ? ', drawn here' : ''}, music ${quiet() ? 'on' : 'off'}, paused ${cuts} times, ${fails} failed restarts. here: ${c(l.seen)}. away: ${c(l.seenAway)}${l.error ? '. ' + l.error : ''}`; }
+  if (d.log) { const l = d.log, c = o => Object.entries(o).map(x => x.join(' ')).join(', ') || 'nothing'; $('log').textContent = `${l.looks} looks, ${l.away} while away, longest gap ${(l.gap / 1000).toFixed(1)} s, ${l.size}, ${l.how}${drawn ? ', drawn here' : ''}, music ${quiet() ? 'on' : 'off'}, paused ${cuts} times, ${fails} failed restarts${l.spell ? `, last away ${l.spell} s ${l.asleep ? 'asleep' : 'awake'}` : ''}. here: ${c(l.seen)}. away: ${c(l.seenAway)}${l.error ? '. ' + l.error : ''}`; }
   if (d.saw) { const s = $('saw'); s.width = d.saw.width; s.height = d.saw.height; s.getContext('2d').drawImage(d.saw, 0, 0); d.saw.close(); }
   if (d.blind && stream) look();
   if (d.next) { idle = true; tick(); }
@@ -75,7 +81,7 @@ $('go').onclick = async () => {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false });
     const t = stream.getVideoTracks()[0]; t.onended = () => stop('sharing ended'); t.onmute = () => show(null, 'paused by the phone'); t.onunmute = () => show(null, 'reading'); hush();
-    $('go').textContent = 'stop'; lastSaid = ''; cuts = fails = 0;
+    $('go').textContent = 'stop'; $('note').textContent = ''; lastSaid = ''; cuts = fails = 0;
     if (can.eye) try { const c = t.clone(); W.postMessage({ lost: 'worker' }); W.postMessage({ track: c }, [c]); return; } catch { }
     await look();
   } catch (e) { stop(e.name === 'NotAllowedError' ? 'sharing not allowed' : e.message); }
@@ -100,9 +106,10 @@ const modes = () => { $('rate').hidden = $('mode').value !== 'game'; };
 $('mode').addEventListener('change', modes); modes(); rate();
 $('mode').onchange = e => { W.postMessage({ mode: e.target.value }); W.postMessage({ lost: stream ? 'mode changed' : 'nothing yet' }); if (!stream) W.postMessage({ stop: 'ready' }); };
 $('music').onchange = () => {
+  keepMusic(quiet()); $('note').textContent = '';
   if (quiet()) { if (hum) hum.pause(); if (navigator.mediaSession) navigator.mediaSession.metadata = null; mix(); } else if (stream) hush(); else mix();
 };
 mix();
 $('flip').onclick = () => W.postMessage({ flip: true });
 $('turn').onclick = () => W.postMessage({ turn: true });
-document.addEventListener('visibilitychange', () => { W.postMessage({ hidden: document.hidden }); if (!document.hidden) { if (screen) screen.play().catch(() => {}); $('pip').play().catch(() => {}); if (stream && hum && !quiet()) hum.play().catch(() => {}); } });
+document.addEventListener('visibilitychange', () => { W.postMessage({ hidden: document.hidden, at: Date.now() }); if (!document.hidden) { if (screen) screen.play().catch(() => {}); $('pip').play().catch(() => {}); if (stream && hum && !quiet()) hum.play().catch(() => {}); } });

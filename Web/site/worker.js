@@ -13,16 +13,18 @@ function paint() {
   k.fillStyle = '#000'; k.fillRect(0, 0, 640, 300); k.textAlign = 'center'; k.fillStyle = '#fff'; k.font = '700 130px sans-serif'; k.fillText(big, 320, 130, 600);
   if (grade) { k.font = '700 56px sans-serif'; k.fillStyle = tint[grade] || '#fff'; k.fillText(grade, 320, 200, 600); }
   k.font = '44px sans-serif'; k.fillStyle = '#bbb'; k.fillText(small, 320, 265, 600);
+  if (eye && (beats & 1)) { k.fillStyle = '#96cf5c'; k.beginPath(); k.arc(606, 34, 12, 0, 7); k.fill(); }     // blinks while it's awake. a dot that stands still means the phone froze the page
   const f = new VideoFrame(card, { timestamp: Math.round(performance.now() * 1000) }); pen.write(f).catch(() => { f.close(); pen = null; });
 }
 const tell = (a, b, c = '') => { if (a !== null) { big = a; grade = c; } if (b !== null) small = b; paint(); postMessage({ show: [big, small, grade] }); };
 // what happened, for a bug report. numbers only
-let hidden = false, log = { looks: 0, away: 0, gap: 0, size: '', seen: {}, seenAway: {} }, last = 0, stuck = 0, keep = null;
+let beats = 0, left = 0, woke = 0, hidden = false, log = { looks: 0, away: 0, gap: 0, size: '', seen: {}, seenAway: {} }, last = 0, stuck = 0, keep = null;
 const note = st => {
   const t = Date.now(); if (last) log.gap = Math.max(log.gap, t - last); last = t; log.looks++; if (hidden) log.away++;
   const c = hidden ? log.seenAway : log.seen; c[st] = (c[st] || 0) + 1; postMessage({ log });
 };
-const words = { noboard: "can't see a board", unknown: "can't read the pieces", moving: 'reading' };
+// this page has no board on it, so there's nothing to find until another tab or app is in front
+const words = st => st.covered ? 'move this window off the board' : st.status === 'moving' ? 'reading' : st.status === 'unknown' ? "can't read the pieces" : hidden || st.still ? "can't see a board" : 'no board yet. open your puzzle';
 const nice = m => `${m.uci.slice(0, 2)} to ${m.uci.slice(2, 4)}${m.uci[4] ? ' = ' + m.uci[4].toUpperCase() : ''}${m.mate > 0 ? ', mate in ' + m.mate : ''}`;
 function solve(st) {
   // a quick answer first, then a harder look. shorter in a rush
@@ -43,15 +45,16 @@ function theirs() {
 function look(st) {
   const w = st.status; stuck = w === 'moving' ? stuck + 1 : 0;
   if (w === 'new' && st.fen) { if (st.mine) { tell('...', 'thinking'); solve(st); } else theirs(); }
-  else if (w === 'noboard' || w === 'unknown') tell('-', words[w]);
+  else if (w === 'noboard' || w === 'unknown') tell('-', words(st));
+  else if (w === 'moving' && st.covered && stuck === 4) tell('-', words(st));
   else if (stuck === 12) tell('-', 'is something over the board?');
-  else if (w === 'moving' && big === '-' && stuck < 12) tell(null, words[w]);
+  else if (w === 'moving' && big === '-' && stuck < 12) tell(null, words(st));
 }
 function see(data, w, h, tries) {
   if (data.length > cap) { if (buf) C._free(buf); buf = C._malloc(cap = data.length); }
   C.HEAPU8.set(data, buf); C._ps_set_desktop(w > h ? 1 : 0); log.size = w + 'x' + h; let st;
   for (let i = 0; i < tries; i++) { st = call('ps_frame', ['number', 'number', 'number', 'number'], [buf, w, h, w * 4]); if (st.status === 'new') break; }
-  note(st.status); look(st);
+  st.still = tries > 1; note(st.status); look(st);
 }
 // watches a screen from in here, so it doesn't need the page to be awake
 let eye = null, run = 0;
@@ -73,11 +76,15 @@ onmessage = async ({ data: d }) => {
   if (d.flip) { C._ps_flip(); look({ ...call('ps_state'), status: 'new' }); }
   if (d.turn) { C._ps_swap_turn(); look({ ...call('ps_state'), status: 'new' }); }
   if (d.lost) { C._ps_lost(); log = { looks: 0, away: 0, gap: 0, size: '', seen: {}, seenAway: {}, how: d.lost }; last = stuck = 0; tell('-', 'reading'); }
-  if ('hidden' in d) { hidden = d.hidden; if (!hidden && keep && keep.width) { const s = 160 / keep.width, o = new OffscreenCanvas(160, Math.round(keep.height * s)); o.getContext('2d').drawImage(keep, 0, 0, o.width, o.height); const b = o.transferToImageBitmap(); postMessage({ saw: b }, [b]); } }
+  if ('hidden' in d) {
+    // a phone that freezes the page stops this clock too, so few beats for the time away means it was asleep. quiet looks alone don't: a still screen sends no frames
+    if (d.hidden) { left = d.at; woke = beats; }
+    else if (hidden && left) { const away = (d.at - left) / 1000, awake = beats - woke; log.asleep = away > 4 && awake < away / 3; log.spell = Math.round(away); postMessage({ log, asleep: log.asleep }); left = 0; }
+    hidden = d.hidden; if (!hidden && keep && keep.width) { const s = 160 / keep.width, o = new OffscreenCanvas(160, Math.round(keep.height * s)); o.getContext('2d').drawImage(keep, 0, 0, o.width, o.height); const b = o.transferToImageBitmap(); postMessage({ saw: b }, [b]); } }
   if (d.pen) try { const v = new VideoTrackGenerator(); pen = v.writable.getWriter(); clearInterval(clock); clock = setInterval(paint, 500); postMessage({ window: v.track }, [v.track]); paint(); } catch (e) { pen = null; postMessage({ window: null }); }
   if (d.track) watch(d.track).catch(e => { log.error = String(e); postMessage({ log, blind: true }); });
   if (d.stop) { run++; if (eye) eye.stop(); eye = keep = null; tell('-', d.stop); }
   if (d.rgba) { see(new Uint8Array(d.rgba), d.w, d.h, d.still ? 3 : 1); postMessage({ next: true }); }
 };
-setInterval(() => postMessage({ beat: true }), 500);
+setInterval(() => { beats++; postMessage({ beat: true }); }, 500);
 ready.then(() => postMessage({ ready: true, eye: typeof MediaStreamTrackProcessor !== 'undefined', pen: typeof VideoTrackGenerator !== 'undefined' }), e => postMessage({ error: String(e) }));
